@@ -4,3 +4,4 @@ tools/openings/out/
 *.p8
 .env*
 supabase/.temp/
+app/CheckEngine/Stockfish/*.nnue
