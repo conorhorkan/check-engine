@@ -191,6 +191,9 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "CheckEngine/Engine/CheckEngine-Bridging-Header.h";
 				USE_HEADERMAP = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Check Engine";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+				CODE_SIGN_ENTITLEMENTS = CheckEngine.entitlements;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -233,6 +236,9 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "CheckEngine/Engine/CheckEngine-Bridging-Header.h";
 				USE_HEADERMAP = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Check Engine";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+				CODE_SIGN_ENTITLEMENTS = CheckEngine.entitlements;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
