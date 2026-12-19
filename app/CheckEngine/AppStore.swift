@@ -1,0 +1,212 @@
+import SwiftUI
+
+/// Everything the app knows, kept on the phone in Application Support.
+@MainActor
+final class AppStore: ObservableObject {
+    static let shared = AppStore()
+
+    @Published var games: [ChessCom.Game] = []          // oldest first, all speeds, ~12 months
+    @Published var reports: [String: GameReport] = [:]  // by game URL
+    @Published var unread: Set<String> = []
+    @Published var cards: [String: PuzzleCard] = [:]    // spaced-repetition state by puzzle id
+    @Published var trainedOn: [String] = []             // yyyy-MM-dd days with a finished session
+    @Published var book: OpeningBook?
+    @Published var loading = false
+    @Published var loadError: String?
+    @Published var analysing: (done: Int, total: Int, current: Double)?
+    @Published var bookProgress: Double?
+
+    @AppStorage("username") var username = ""
+    @AppStorage("speed") var goalSpeed = "rapid"
+    @AppStorage("puzzleSpeeds") var puzzleSpeeds = "rapid,blitz"
+    @AppStorage("openingSpeeds") var openingSpeeds = "rapid,blitz,bullet,daily"
+    @AppStorage("analyseCount") var analyseCount = 30
+
+    private var monthCache: [String: [ChessCom.Game]] = [:]
+    private var queueRunning = false
+    private let dir: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CheckEngine")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    private init() { restore() }
+
+    // MARK: persistence
+
+    private struct Saved: Codable {
+        var username: String
+        var months: [String: [ChessCom.Game]]
+        var reports: [String: GameReport]
+        var unread: Set<String>
+        var cards: [String: PuzzleCard]
+        var trainedOn: [String]
+    }
+    private var file: URL { dir.appendingPathComponent("state.json") }
+    private var bookFile: URL { dir.appendingPathComponent("book.json") }
+
+    private func restore() {
+        guard let d = try? Data(contentsOf: file), let s = try? decoder.decode(Saved.self, from: d), s.username == username else { return }
+        monthCache = s.months; reports = s.reports; unread = s.unread; cards = s.cards; trainedOn = s.trainedOn
+        games = Self.flatten(monthCache)
+        if let b = try? Data(contentsOf: bookFile), let book = try? decoder.decode(OpeningBook.self, from: b), book.username == username { self.book = book }
+    }
+    func save() {
+        let s = Saved(username: username, months: monthCache, reports: reports, unread: unread, cards: cards, trainedOn: trainedOn)
+        if let d = try? encoder.encode(s) { try? d.write(to: file, options: .atomic) }
+        if let book, let d = try? encoder.encode(book) { try? d.write(to: bookFile, options: .atomic) }
+    }
+    private let encoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .secondsSince1970; return e }()
+    private let decoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .secondsSince1970; return d }()
+
+    /// Forget everything (change of player).
+    func reset() {
+        monthCache = [:]; games = []; reports = [:]; unread = []; cards = [:]; trainedOn = []; book = nil
+        try? FileManager.default.removeItem(at: file); try? FileManager.default.removeItem(at: bookFile)
+    }
+
+    private static func flatten(_ m: [String: [ChessCom.Game]]) -> [ChessCom.Game] {
+        m.values.flatMap { $0 }.filter { $0.rules == "chess" }.sorted { $0.end_time < $1.end_time }
+    }
+
+    // MARK: games
+
+    /// Fetches the last `months` archives. Past months are kept; the current one is always refreshed.
+    func refresh(months: Int = 12) async {
+        guard !username.isEmpty, !loading else { return }
+        loading = true; loadError = nil
+        defer { loading = false }
+        do {
+            let urls = try await ChessCom.archives(username).suffix(months)
+            let current = urls.last
+            // Newest first, so the recent games arrive quickly. A month that fails is skipped (and retried next time).
+            var failed = 0
+            for u in urls.reversed() where monthCache[u] == nil || u == current || u == urls.dropLast().last {
+                do { monthCache[u] = try await ChessCom.month(u) }
+                catch ChessCom.Failure.offline { throw ChessCom.Failure.offline }
+                catch {
+                    try? await Task.sleep(for: .seconds(1))
+                    if let g = try? await ChessCom.month(u) { monthCache[u] = g } else { failed += 1 }
+                }
+                games = Self.flatten(monthCache)
+            }
+            if failed > 0 && games.isEmpty { throw ChessCom.Failure.unavailable }
+            games = Self.flatten(monthCache)
+            save()
+            startAnalysis()
+        } catch let e as ChessCom.Failure {
+            loadError = switch e {
+            case .notFound: "Chess.com doesn't know \(username) any more."
+            case .unavailable: "Chess.com isn't answering right now. Showing what's saved."
+            case .offline: "You're offline. Showing what's saved."
+            }
+        } catch { loadError = "Couldn't load games." }
+    }
+
+    func games(speeds: String) -> [ChessCom.Game] {
+        let s = Set(speeds.split(separator: ",").map(String.init))
+        return games.filter { s.contains($0.time_class) }
+    }
+
+    // MARK: analysis queue
+
+    /// Games that should have reports: newest first among the speeds puzzles use, plus the goal speed.
+    var wanted: [ChessCom.Game] {
+        let speeds = Set((puzzleSpeeds + "," + goalSpeed).split(separator: ",").map(String.init))
+        return Array(games.filter { speeds.contains($0.time_class) && $0.pgn != nil }.suffix(analyseCount).reversed())
+    }
+
+    func startAnalysis() {
+        guard !queueRunning else { return }
+        queueRunning = true
+        Task {
+            defer { queueRunning = false; analysing = nil }
+            var todo = wanted.filter { reports[$0.url] == nil }
+            var done = 0
+            while let g = todo.first {
+                analysing = (done, done + todo.count, 0)
+                let me = username
+                let r = await Analyzer.analyse(g, username: me) { p in Task { @MainActor in self.analysing?.current = p } }
+                if let r {
+                    reports[g.url] = r
+                    if g.ended > Date().addingTimeInterval(-3 * 86400) { unread.insert(g.url) }
+                    addPuzzles(from: r)
+                    Notifications.goalCheck(r)
+                    save()
+                }
+                todo.removeFirst(); done += 1
+                todo = wanted.filter { reports[$0.url] == nil }   // new games may have arrived
+            }
+            if book == nil || (book?.built ?? .distantPast) < Date().addingTimeInterval(-3 * 86400) { await buildBook() }
+        }
+    }
+
+    func buildBook() async {
+        bookProgress = 0
+        let b = await OpeningBuilder.build(username: username, games: games(speeds: openingSpeeds)) { p in
+            Task { @MainActor in self.bookProgress = p }
+        }
+        book = b; bookProgress = nil; save()
+    }
+
+    // MARK: puzzles
+
+    private func addPuzzles(from r: GameReport) {
+        let speeds = Set(puzzleSpeeds.split(separator: ","))
+        guard speeds.contains(Substring(r.timeClass)) else { return }
+        for (i, m) in r.moves.enumerated() where m.mine && [.mistake, .blunder].contains(m.category) {
+            // Skip moves made in time trouble: the lesson there is the clock, not the position.
+            if let c = m.clock, c < 10 { continue }
+            let id = "\(r.id)#\(i)"
+            if cards[id] == nil { cards[id] = PuzzleCard(id: id, game: r.id, ply: i, kind: .move) }
+            if m.threat != nil, cards[id + "t"] == nil { cards[id + "t"] = PuzzleCard(id: id + "t", game: r.id, ply: i, kind: .threat) }
+        }
+    }
+
+    var duePuzzles: [PuzzleCard] {
+        cards.values.filter { $0.kind == .move && $0.due <= Date() && reports[$0.game] != nil }.sorted { $0.due < $1.due }
+    }
+    var dueThreats: [PuzzleCard] {
+        cards.values.filter { $0.kind == .threat && $0.due <= Date() && reports[$0.game] != nil }.sorted { $0.due < $1.due }
+    }
+    func grade(_ id: String, solved: Bool) {
+        guard var c = cards[id] else { return }
+        c.grade(solved: solved); cards[id] = c; save()
+    }
+    var streak: Int {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        var n = 0, d = Date()
+        if !trainedOn.contains(f.string(from: d)) { d = d.addingTimeInterval(-86400) }
+        while trainedOn.contains(f.string(from: d)) { n += 1; d = d.addingTimeInterval(-86400) }
+        return n
+    }
+    var trainedToday: Bool {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return trainedOn.contains(f.string(from: Date()))
+    }
+    func markTrained() {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        let k = f.string(from: Date())
+        if !trainedOn.contains(k) { trainedOn.append(k); save() }
+        Notifications.rescheduleReminder()
+    }
+}
+
+/// One puzzle's spaced-repetition state (Leitner boxes: 1, 3, 7, 16, 35 days).
+struct PuzzleCard: Codable, Identifiable {
+    enum Kind: String, Codable { case move, threat }
+    let id: String
+    let game: String
+    let ply: Int
+    let kind: Kind
+    var box = 0
+    var due = Date()
+    var solves = 0
+    var misses = 0
+
+    static let gaps: [Double] = [1, 3, 7, 16, 35]
+    mutating func grade(solved: Bool) {
+        if solved { solves += 1; box = min(box + 1, Self.gaps.count - 1) } else { misses += 1; box = 0 }
+        due = Date().addingTimeInterval((solved ? Self.gaps[box] : 1) * 86400 - 3600)
+    }
+}

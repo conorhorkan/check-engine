@@ -62,3 +62,24 @@ struct FlapRow: View {
         .accessibilityLabel("\(label.capitalized): \(value.trimmingCharacters(in: .whitespaces))")
     }
 }
+
+/// A small labelled flap counter, e.g. STREAK 0 4 (used on Puzzles, Reports, Stats).
+struct FlapStat: View {
+    let label: String
+    let value: String
+    var width = 3
+    var size: CGFloat = 20
+    var delay: Double = 0
+    var body: some View {
+        let chars = Array(String(repeating: " ", count: max(0, width - value.count)) + value.suffix(width))
+        VStack(spacing: 6) {
+            HStack(spacing: 3) {
+                ForEach(chars.indices, id: \.self) { i in FlapCell(target: chars[i], delay: delay + Double(i) * 0.08, size: size) }
+            }
+            Text(label).font(.system(size: 10, weight: .heavy)).tracking(1).foregroundStyle(Theme.muted)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label.capitalized): \(value)")
+    }
+}

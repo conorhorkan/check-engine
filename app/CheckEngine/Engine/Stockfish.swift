@@ -1,14 +1,40 @@
 import Foundation
 
-/// Swift side of the engine: send UCI commands, wait for results.
+/// One job at a time on the engine (there is only one Stockfish per app).
+actor AsyncLock {
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func lock() async {
+        if !busy { busy = true; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func unlock() {
+        if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
+    }
+}
+
+/// Swift side of the engine: UCI commands in, parsed results out.
 final class Stockfish: @unchecked Sendable {
     static let shared = Stockfish()
 
-    struct Analysis { let bestMove: String; let depth: Int; let cp: Int?; let mate: Int?; let seconds: Double }
+    /// A principal variation. Scores are from the side to move's point of view.
+    struct Line { let move: String; let cp: Int?; let mate: Int?; let pv: [String]
+        /// Centipawns with mates mapped to ±(10000 − 10·n).
+        var score: Int { if let m = mate { return m > 0 ? 10000 - 10 * m : -10000 - 10 * m }; return cp ?? 0 }
+    }
+    struct Result { let lines: [Line]; let depth: Int; let seconds: Double
+        var best: Line? { lines.first }
+        // Kept for the Settings engine check.
+        var bestMove: String { best?.move ?? "(none)" }
+        var cp: Int? { best?.cp }
+        var mate: Int? { best?.mate }
+    }
 
     private let queue = DispatchQueue(label: "stockfish")
-    private var listeners: [(String) -> Bool] = []   // return true to stop listening
+    private var listeners: [(String) -> Bool] = []
     private var started = false
+    private let lock = AsyncLock()
+    private var options: [String: String] = [:]
     private(set) var name = "Stockfish"
 
     private init() {}
@@ -17,43 +43,81 @@ final class Stockfish: @unchecked Sendable {
         queue.sync {
             guard !started else { return }
             started = true
-            StockfishEngine.shared.start(inDirectory: Bundle.main.resourcePath!) { [weak self] line in
-                self?.receive(line)
-            }
+            StockfishEngine.shared.start(inDirectory: Bundle.main.resourcePath!) { [weak self] line in self?.receive(line) }
             listeners.append { [weak self] line in
                 if line.hasPrefix("id name ") { self?.name = String(line.dropFirst(8)) }
                 return line == "uciok"
             }
             StockfishEngine.shared.send("uci")
+            let threads = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
+            StockfishEngine.shared.send("setoption name Threads value \(threads)")
+            StockfishEngine.shared.send("setoption name Hash value 64")
         }
     }
 
-    private func receive(_ line: String) {
-        queue.async { self.listeners.removeAll { $0(line) } }
+    private func receive(_ line: String) { queue.async { self.listeners.removeAll { $0(line) } } }
+
+    private func set(_ name: String, _ value: String) {
+        guard options[name] != value else { return }
+        options[name] = value
+        StockfishEngine.shared.send("setoption name \(name) value \(value)")
     }
 
-    /// Best move and score (from the side to move) for a position, searched to `depth`.
-    func analyse(fen: String? = nil, depth: Int) async -> Analysis {
+    /// Search a position. `elo` limits strength (for playing against it); nil = full strength.
+    func search(fen: String, depth: Int? = nil, movetime: Int? = nil, multiPV: Int = 1, elo: Int? = nil) async -> Result {
         start()
+        await lock.lock()
+        defer { Task { await lock.unlock() } }
         let began = Date()
         return await withCheckedContinuation { done in
             queue.async {
-                var d = 0, cp: Int?, mate: Int?
+                self.set("MultiPV", String(multiPV))
+                var depthLimit = depth
+                if let elo {
+                    self.set("UCI_LimitStrength", "true")
+                    self.set("UCI_Elo", String(max(1320, min(3190, elo))))
+                    // Below Stockfish's 1320 floor: weakest skill level and a shallow search.
+                    self.set("Skill Level", elo < 1320 ? "0" : "20")
+                    if elo < 1320 { depthLimit = max(1, min(depth ?? 99, (elo - 300) / 170)) }
+                } else {
+                    self.set("UCI_LimitStrength", "false")
+                    self.set("Skill Level", "20")
+                }
+                var lines: [Int: Line] = [:], reached = 0
                 self.listeners.append { line in
-                    if line.hasPrefix("info "), line.contains(" score ") {
+                    if line.hasPrefix("info "), line.contains(" pv ") {
                         let t = line.split(separator: " ").map(String.init)
-                        if let i = t.firstIndex(of: "depth"), i + 1 < t.count { d = Int(t[i + 1]) ?? d }
-                        if let i = t.firstIndex(of: "cp"), i + 1 < t.count { cp = Int(t[i + 1]); mate = nil }
-                        if let i = t.firstIndex(of: "mate"), i + 1 < t.count { mate = Int(t[i + 1]); cp = nil }
+                        func val(_ k: String) -> Int? { t.firstIndex(of: k).flatMap { $0 + 1 < t.count ? Int(t[$0 + 1]) : nil } }
+                        let k = val("multipv") ?? 1
+                        if let pvAt = t.firstIndex(of: "pv") {
+                            let pv = Array(t[(pvAt + 1)...])
+                            let isMate = t.contains("mate")
+                            lines[k] = Line(move: pv.first ?? "", cp: isMate ? nil : val("cp"), mate: isMate ? val("mate") : nil, pv: pv)
+                            if k == 1 { reached = val("depth") ?? reached }
+                        }
                     }
                     guard line.hasPrefix("bestmove") else { return false }
-                    let move = line.split(separator: " ").dropFirst().first.map(String.init) ?? "(none)"
-                    done.resume(returning: Analysis(bestMove: move, depth: d, cp: cp, mate: mate, seconds: Date().timeIntervalSince(began)))
+                    var sorted = lines.keys.sorted().compactMap { lines[$0] }
+                    let bm = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                    if sorted.isEmpty, bm != "(none)", !bm.isEmpty { sorted = [Line(move: bm, cp: 0, mate: nil, pv: [bm])] }
+                    if elo != nil, let first = sorted.first, first.move != bm {
+                        // A strength-limited engine may pick a move other than its top line.
+                        sorted.insert(Line(move: bm, cp: first.cp, mate: first.mate, pv: [bm]), at: 0)
+                    }
+                    done.resume(returning: Result(lines: sorted, depth: reached, seconds: Date().timeIntervalSince(began)))
                     return true
                 }
-                StockfishEngine.shared.send(fen.map { "position fen \($0)" } ?? "position startpos")
-                StockfishEngine.shared.send("go depth \(depth)")
+                StockfishEngine.shared.send("position fen \(fen)")
+                if let movetime { StockfishEngine.shared.send("go movetime \(movetime)\(depthLimit.map { " depth \($0)" } ?? "")") }
+                else { StockfishEngine.shared.send("go depth \(depthLimit ?? 12)") }
             }
         }
     }
+
+    /// Kept for the Settings check: full-strength search of a position (default: the start).
+    func analyse(fen: String? = nil, depth: Int) async -> Result {
+        await search(fen: fen ?? Position.startFEN, depth: depth)
+    }
+
+    func newGame() { start(); StockfishEngine.shared.send("ucinewgame") }
 }

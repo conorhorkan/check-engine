@@ -4,6 +4,7 @@ struct TodayView: View {
     @AppStorage("username") private var username = ""
     @AppStorage("speed") private var speed = "rapid"
     @StateObject private var model = TodayModel()
+    @EnvironmentObject private var store: AppStore
     @State private var showSettings = false
     var startSession: () -> Void = {}
 
@@ -94,18 +95,38 @@ struct TodayView: View {
             VStack(spacing: 0) {
                 ForEach(Array(model.recent.enumerated()), id: \.element.id) { i, r in
                     if i > 0 { Divider().overlay(Theme.line) }
-                    RecentRow(row: r)
+                    if store.reports[r.id] != nil {
+                        NavigationLink(value: Route.report(r.id)) { RecentRow(row: r, unread: store.unread.contains(r.id), status: nil) }
+                            .buttonStyle(.plain)
+                    } else {
+                        RecentRow(row: r, unread: false, status: store.analysing != nil && store.wanted.contains { $0.url == r.id } ? "Analysing…" : nil)
+                    }
                 }
             }
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-            Text("Game reports arrive once on-device analysis is built.")
-                .font(.system(size: 12)).foregroundStyle(Theme.dim).padding(.leading, 2).padding(.top, 2)
+            if let a = store.analysing {
+                AnalysisProgress(done: a.done, total: a.total, current: a.current)
+            }
         }
+    }
+}
+
+struct AnalysisProgress: View {
+    let done: Int, total: Int, current: Double
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Stockfish is reviewing your games · \(done) of \(total)")
+                .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.muted)
+            ProgressView(value: (Double(done) + current) / Double(max(total, 1))).tint(Theme.green)
+        }
+        .padding(.horizontal, 2).padding(.top, 4)
     }
 }
 
 private struct RecentRow: View {
     let row: TodayModel.Row
+    let unread: Bool
+    let status: String?
     var body: some View {
         HStack(spacing: 12) {
             let (letter, fg, bg): (String, Color, Color) = switch row.result {
@@ -117,14 +138,19 @@ private struct RecentRow: View {
                 .frame(width: 28, height: 28).background(bg, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                Text(row.meta).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                Text(status.map { row.meta + " · " + $0 } ?? row.meta).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
             }
             Spacer()
+            if unread { Circle().fill(Theme.green).frame(width: 8, height: 8).accessibilityLabel("New report") }
             if let d = row.diff {
                 Text(d > 0 ? "+\(d)" : "\(d)").font(.system(size: 14, weight: .bold).monospacedDigit())
                     .foregroundStyle(d > 0 ? Theme.green : d < 0 ? Theme.red : Theme.muted)
             }
+            if !unread && status == nil && AppStore.shared.reports[row.id] != nil {
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
+            }
         }
+        .contentShape(Rectangle())
         .padding(.horizontal, 14).padding(.vertical, 10)
         .accessibilityElement(children: .combine)
     }

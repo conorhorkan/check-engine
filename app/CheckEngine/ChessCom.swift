@@ -6,11 +6,13 @@ enum ChessCom {
 
     enum Failure: Error { case notFound, unavailable, offline }
 
-    struct Player: Decodable { let username: String; let avatar: String? }
+    struct Player: Codable { let username: String; let avatar: String? }
 
-    struct Side: Decodable { let username: String; let rating: Int; let result: String }
+    struct Side: Codable { let username: String; let rating: Int; let result: String }
 
-    struct Game: Decodable, Identifiable {
+    struct Game: Codable, Identifiable, Hashable {
+        static func == (a: Game, b: Game) -> Bool { a.url == b.url }
+        func hash(into h: inout Hasher) { h.combine(url) }
         let url: String
         let end_time: Int
         let time_class: String
@@ -19,6 +21,7 @@ enum ChessCom {
         let white: Side
         let black: Side
         let pgn: String?
+        let time_control: String?
         var id: String { url }
         var ended: Date { Date(timeIntervalSince1970: TimeInterval(end_time)) }
         func side(of user: String) -> (me: Side, them: Side, white: Bool) {
@@ -55,5 +58,18 @@ enum ChessCom {
             games += try JSONDecoder().decode(Month.self, from: try await get(path)).games
         }
         return games.filter { $0.rules == "chess" }.sorted { $0.end_time < $1.end_time }
+    }
+
+    /// Monthly archive URLs, oldest first.
+    static func archives(_ username: String) async throws -> [String] {
+        struct Archives: Decodable { let archives: [String] }
+        return try JSONDecoder().decode(Archives.self, from: try await get("player/\(username.lowercased())/games/archives")).archives
+    }
+
+    /// One month's games (all rules; the caller filters).
+    static func month(_ url: String) async throws -> [Game] {
+        struct Month: Decodable { let games: [Game] }
+        let path = url.replacingOccurrences(of: "https://api.chess.com/pub/", with: "")
+        return try JSONDecoder().decode(Month.self, from: try await get(path)).games
     }
 }

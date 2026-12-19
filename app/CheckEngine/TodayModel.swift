@@ -28,17 +28,14 @@ final class TodayModel: ObservableObject {
     private static let draws: Set<String> = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]
 
     func load(username: String, speed: String, now: Date = Date()) async {
-        if case .failed = phase { phase = .loading }
-        do {
-            let games = try await ChessCom.recentGames(username)
-            apply(games, username: username, speed: speed, now: now)
+        let store = AppStore.shared
+        if !store.games.isEmpty { apply(store.games, username: username, speed: speed, now: now); phase = .ready }
+        await store.refresh()
+        if store.games.isEmpty {
+            phase = .failed(store.loadError ?? "No games yet. Play one on Chess.com, then pull down.")
+        } else {
+            apply(store.games, username: username, speed: speed, now: now)
             phase = .ready
-        } catch ChessCom.Failure.offline {
-            phase = .failed("You're offline. Pull down to try again.")
-        } catch ChessCom.Failure.notFound {
-            phase = .failed("Chess.com can't find \(username). Check the name in Settings.")
-        } catch {
-            phase = .failed("Chess.com isn't answering right now. Pull down to try again.")
         }
     }
 
@@ -94,7 +91,7 @@ final class TodayModel: ObservableObject {
     }
 
     /// "a 1328", "an 832", "an 1100".
-    static func article(_ n: Int) -> String {
+    nonisolated static func article(_ n: Int) -> String {
         String(n).first == "8" || (1100..<1200).contains(n) || (1800..<1900).contains(n) ? "an" : "a"
     }
 }
