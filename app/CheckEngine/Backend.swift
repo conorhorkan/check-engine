@@ -82,7 +82,7 @@ enum Backend {
         // (in the order given: most important first) until everything is in or it stops making progress.
         var todo = epds
         var rounds = 0
-        while !todo.isEmpty && rounds < 40 {
+        while !todo.isEmpty && rounds < 80 {
             rounds += 1
             let chunk = Array(todo.prefix(60))
             guard let r = try? await call("book", ["positions": chunk]), let pos = r["positions"] as? [String: Any] else { break }

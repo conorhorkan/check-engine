@@ -15,6 +15,7 @@ final class AppStore: ObservableObject {
     @Published var loadError: String?
     @Published var analysing: (done: Int, total: Int, current: Double)?
     @Published var bookProgress: Double?
+    @Published var deepening = false
 
     @AppStorage("username") var username = ""
     @AppStorage("speed") var goalSpeed = "rapid"
@@ -137,16 +138,29 @@ final class AppStore: ObservableObject {
                 todo.removeFirst(); done += 1
                 todo = wanted.filter { reports[$0.url] == nil }   // new games may have arrived
             }
-            if book == nil || (book?.built ?? .distantPast) < Date().addingTimeInterval(-3 * 86400) { await buildBook() }
+            if book == nil || (book?.version ?? 1) < OpeningBook.currentVersion || (book?.built ?? .distantPast) < Date().addingTimeInterval(-3 * 86400) { await buildBook() }
+            else if (book?.extendedTo ?? 0) < OpeningBuilder.maxExtra { await deepenBook() }
         }
     }
 
     func buildBook() async {
-        bookProgress = 0
+        bookProgress = 0; deepening = false
         let b = await OpeningBuilder.build(username: username, games: games(speeds: openingSpeeds)) { p in
             Task { @MainActor in self.bookProgress = p }
         }
         book = b; bookProgress = nil; save()
+        await deepenBook()
+    }
+
+    /// Second pass: lines past your own games, from master theory. Runs after the book is usable.
+    func deepenBook() async {
+        guard let b = book, (b.extendedTo ?? 0) < OpeningBuilder.maxExtra, bookProgress == nil else { return }
+        bookProgress = 0; deepening = true
+        let user = username
+        let d = await OpeningBuilder.extend(b, progress: { p in Task { @MainActor in self.bookProgress = p } },
+                                            partial: { p in Task { @MainActor in if self.username == user, self.deepening { self.book = p; self.save() } } })
+        guard username == user else { return }
+        book = d; bookProgress = nil; deepening = false; save()
     }
 
     // MARK: puzzles

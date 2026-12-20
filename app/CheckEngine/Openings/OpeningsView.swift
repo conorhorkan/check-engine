@@ -12,7 +12,6 @@ struct OpeningsView: View {
     @State private var practice = false
     @State private var misses = 0
     @State private var message: String?
-    @State private var expanded: String?
     @State private var replyTask: Task<Void, Never>?
     @State private var askClaude = false
 
@@ -29,126 +28,154 @@ struct OpeningsView: View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
             BoardView(position: pos, lastMove: line.last, flipped: !white, movable: true) { m in userMove(m) }
-            practiceBar.padding(.horizontal, 16).padding(.top, 8)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    crumbs
-                    if let n = node, n.myTurn { candidates(n) } else if let n = node { replies(n) }
-                    if let b = store.book {
-                        if !b.fixes.filter({ $0.white == white }).isEmpty { fixRail(b) }
-                        list(b)
-                    } else { building }
+            controls.padding(.horizontal, 16).padding(.top, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        coach.id("top")
+                        if let b = store.book {
+                            if !practice && !b.fixes.filter({ $0.white == white }).isEmpty { fixRail(b) { proxy.scrollTo("top") } }
+                            if !practice { list(b) { proxy.scrollTo("top") } }
+                        } else { building }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
             }
         }
         .background(Theme.bg)
         .onAppear { applyFocus() }
         .onChange(of: focus.epd) { _, _ in applyFocus() }
-        .onChange(of: white) { _, _ in reset() }
+        .onChange(of: white) { _, _ in practice = false; message = nil; reset() }
+        .onChange(of: line) { _, _ in showOthers = false }
         .sheet(isPresented: $askClaude) { AskClaudeSheet(position: pos, line: line, opening: name, node: node, playingWhite: white) }
     }
 
     // MARK: pieces
 
     private var header: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 5) {
-                SectionLabel(text: name?.uppercased() ?? "YOUR REPERTOIRE")
-                    .lineLimit(1)
-                Text("Openings").font(Theme.title())
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Openings").font(Theme.title(26))
+                Text(nameLine).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer()
             Picker("Colour", selection: $white) { Text("White").tag(true); Text("Black").tag(false) }
-                .pickerStyle(.segmented).frame(width: 150)
+                .pickerStyle(.segmented).frame(width: 140)
         }
     }
 
-    private var practiceBar: some View {
+    private var nameLine: String {
+        if line.isEmpty { return "Your repertoire as \(white ? "White" : "Black")" }
+        return name ?? "Move \((line.count + 1) / 2)"
+    }
+
+    /// Start · back · next book move · practice · Ask Claude.
+    private var controls: some View {
         HStack(spacing: 8) {
-            Button { practice.toggle(); misses = 0; message = practice ? "Practice: play the book move each time." : nil; if practice { reset() } } label: {
-                Label(practice ? "Stop practice" : "Practice this line", systemImage: practice ? "stop.fill" : "play.fill")
+            iconButton("backward.end.fill", "Back to the start") { practice = false; message = nil; reset() }.disabled(line.isEmpty)
+            iconButton("chevron.backward", "Back one move") { back() }.disabled(line.isEmpty)
+            iconButton("chevron.forward", "Next book move") { forward() }.disabled(nextMove == nil || practice)
+            Button {
+                practice.toggle(); misses = 0; message = nil
+                if practice { if line.isEmpty { reset() } else { Task { await autoReplyIfNeeded() } } }
+            } label: {
+                Label(practice ? "Stop" : "Practise", systemImage: practice ? "stop.fill" : "graduationcap.fill")
                     .font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
                     .background(practice ? Theme.red.opacity(0.8) : Theme.green, in: RoundedRectangle(cornerRadius: 10))
             }
-            Button { back() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 38) }
-                .buttonStyle(.plain).foregroundStyle(.white).background(Theme.card2, in: RoundedRectangle(cornerRadius: 10))
-                .accessibilityLabel("Back one move")
-            Button { askClaude = true } label: { Image(systemName: "sparkles").frame(width: 44, height: 38) }
-                .buttonStyle(.plain).foregroundStyle(Theme.amber).background(Theme.card2, in: RoundedRectangle(cornerRadius: 10))
-                .accessibilityLabel("Ask Claude about this position")
+            iconButton("sparkles", "Ask Claude about this position", tint: Theme.amber) { askClaude = true }
         }
-        .overlay(alignment: .bottomLeading) { EmptyView() }
     }
 
-    @ViewBuilder private var crumbs: some View {
-        if let msg = message {
-            Text(msg).font(.system(size: 14, weight: .semibold)).foregroundStyle(msg.hasPrefix("✓") ? Theme.green : msg.hasPrefix("✗") ? Theme.red : Theme.muted)
-        }
-        if !line.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
+    private func iconButton(_ icon: String, _ label: String, tint: Color = .white, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: 15, weight: .bold)).frame(width: 42, height: 38) }
+            .buttonStyle(.plain).foregroundStyle(tint).background(Theme.card2, in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityLabel(label)
+    }
+
+    /// The one thing to know about this position, in plain words.
+    @ViewBuilder private var coach: some View {
+        Card {
+            if let msg = message {
+                Text(msg).font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(msg.hasPrefix("✓") ? Theme.green : msg.hasPrefix("✗") ? Theme.red : Theme.muted)
+            }
+            if store.book == nil {
+                Text("Your book is still being built.").font(.system(size: 15)).foregroundStyle(Theme.muted)
+            } else if let n = node, n.myTurn, let b = n.bookMove {
+                SectionLabel(text: practice ? "YOUR MOVE · FIND THE BOOK MOVE" : "YOUR MOVE")
+                if practice {
+                    Text("Play the move on the board.").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                } else {
+                    Text("Play \(b.san)").font(Theme.title(28)).foregroundStyle(Theme.amber)
+                    Text(why(b, in: n)).font(.system(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    otherMoves(n)
+                }
+            } else if let n = node, !n.myTurn, let r = n.likelyReply {
+                SectionLabel(text: "\(white ? "BLACK" : "WHITE") TO MOVE")
+                Text(autoReply ? "They usually play \(r.san)" : "Most likely: \(r.san)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                let alts = n.cands.sorted { ($0.mine, $0.masters ?? 0) > ($1.mine, $1.masters ?? 0) }.prefix(4)
                 HStack(spacing: 6) {
-                    Button("Start") { setLine([]) }.font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.muted)
-                    ForEach(Array(sans().enumerated()), id: \.offset) { i, s in
-                        Button { setLine(Array(line.prefix(i + 1))) } label: {
-                            Text((i % 2 == 0 ? "\(i / 2 + 1)." : "") + s).font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 5)
-                                .background(i == line.count - 1 ? Theme.card2 : Theme.card, in: Capsule())
+                    ForEach(Array(alts), id: \.uci) { c in
+                        Button { if let m = Move(uci: c.uci) { replyTask?.cancel(); line.append(m) } } label: {
+                            VStack(spacing: 2) {
+                                Text(c.san).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                                Text(c.mine > 0 ? "you met \(c.mine)×" : c.masters.map { "\(Int($0.rounded()))% of masters" } ?? "").font(.system(size: 10.5)).foregroundStyle(Theme.dim)
+                            }
+                            .frame(maxWidth: .infinity).padding(.vertical, 7).background(Theme.card2, in: RoundedRectangle(cornerRadius: 10))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
+                Text("Tap one to see how you answer it.").font(.system(size: 12)).foregroundStyle(Theme.dim)
+            } else if line.isEmpty {
+                SectionLabel(text: "HOW THIS WORKS")
+                Text("Pick an opening below, or tap ›. Each time it's your move you'll see the one to play and why. Practise tests you on it.")
+                    .font(.system(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            } else {
+                SectionLabel(text: "END OF YOUR BOOK")
+                Text(practice ? "Line complete. Well played." : "Past here, play on general principles, or tap ✦ to ask Claude for the plan.")
+                    .font(.system(size: 15)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func sans() -> [String] {
-        var p = Position.start
-        return line.map { m in defer { p = p.played(m) }; return p.san(m) }
-    }
-
-    private func candidates(_ n: OpeningBook.Node) -> some View {
-        Card {
-            HStack {
-                SectionLabel(text: "YOUR MOVE · \(n.games) GAMES HERE")
-                Spacer()
-                Text("MASTERS").font(.system(size: 10, weight: .heavy)).foregroundStyle(Theme.dim).frame(width: 58, alignment: .trailing)
-                Text("YOU").font(.system(size: 10, weight: .heavy)).foregroundStyle(Theme.dim).frame(width: 70, alignment: .trailing)
-            }
-            ForEach(n.cands.filter { $0.book || $0.mine > 0 || ($0.masters ?? 0) >= 5 }.prefix(5), id: \.uci) { c in
-                Button { if !practice, let m = Move(uci: c.uci) { userMove(m) } } label: {
-                    HStack {
-                        Text(c.book ? "★" : " ").foregroundStyle(Theme.amber).frame(width: 14)
-                        Text(c.san).font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                        if let e = c.eval { Text(evalText(e, white: pos.whiteToMove)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.dim) }
-                        Spacer()
-                        Text(c.masters.map { "\(Int($0.rounded()))%" } ?? "–").font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.muted).frame(width: 58, alignment: .trailing)
-                        Text(c.mine > 0 ? "\(c.mine) · \(Int((c.myScore ?? 0).rounded()))%" : "–").font(.system(size: 14).monospacedDigit())
-                            .foregroundStyle(c.mine == 0 ? Theme.dim : (c.myScore ?? 0) >= 50 ? Theme.green : Theme.red).frame(width: 70, alignment: .trailing)
-                    }
-                    .padding(.vertical, 3).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(practice)
-            }
-            if let b = n.bookMove {
-                Text(practice ? "Practice: find the ★ move." : "★ \(b.san) is your book move here\(b.mine >= 5 && n.cands.max(by: { $0.mine < $1.mine })?.uci == b.uci ? ": your habit, and it's sound." : ".")")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.dim)
-            }
+    private func why(_ b: OpeningBook.Cand, in n: OpeningBook.Node) -> String {
+        let habit = n.cands.max { $0.mine < $1.mine }
+        var parts: [String] = []
+        if let h = habit, h.mine >= 2, h.uci != b.uci {
+            let cost = (b.eval ?? 0) - (h.eval ?? b.eval ?? 0)
+            parts.append("You usually play \(h.san) (\(h.mine) games, \(Int((h.myScore ?? 0).rounded()))%)" + (cost >= 25 ? ", which gives away about \(String(format: "%.1f", Double(cost) / 100)) pawns." : "."))
+        } else if b.mine >= 2 {
+            parts.append("Your usual move: \(b.mine) games, you score \(Int((b.myScore ?? 0).rounded()))%.")
         }
+        if let m = b.masters { parts.append("Masters play it \(Int(m.rounded()))% of the time\(n.fromMasters ? " (past your own games)" : "").") }
+        else { parts.append("Stockfish's choice here.") }
+        return parts.joined(separator: " ")
     }
 
-    private func replies(_ n: OpeningBook.Node) -> some View {
-        Card {
-            SectionLabel(text: "\(white ? "BLACK" : "WHITE") USUALLY PLAYS")
-            HStack(spacing: 6) {
-                ForEach(n.cands.sorted { ($0.mine, $0.masters ?? 0) > ($1.mine, $1.masters ?? 0) }.prefix(4), id: \.uci) { c in
-                    Button { if let m = Move(uci: c.uci) { replyTask?.cancel(); line.append(m) } } label: {
-                        VStack(spacing: 2) {
-                            Text(c.san).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                            Text(c.mine > 0 ? "you met \(c.mine)×" : c.masters.map { "masters \(Int($0))%" } ?? "").font(.system(size: 11)).foregroundStyle(Theme.dim)
+    @State private var showOthers = false
+    @State private var showAll = false
+    @ViewBuilder private func otherMoves(_ n: OpeningBook.Node) -> some View {
+        let others = n.cands.filter { !$0.book && ($0.mine > 0 || ($0.masters ?? 0) >= 5) }.prefix(4)
+        if !others.isEmpty {
+            Button { withAnimation(.snappy) { showOthers.toggle() } } label: {
+                Label(showOthers ? "Hide other moves" : "Other moves", systemImage: showOthers ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.dim)
+            }
+            .buttonStyle(.plain)
+            if showOthers {
+                ForEach(Array(others), id: \.uci) { c in
+                    Button { if let m = Move(uci: c.uci) { userMove(m) } } label: {
+                        HStack {
+                            Text(c.san).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).frame(width: 60, alignment: .leading)
+                            Text([c.masters.map { "masters \(Int($0.rounded()))%" }, c.mine > 0 ? "you \(c.mine)× · \(Int((c.myScore ?? 0).rounded()))%" : nil]
+                                .compactMap { $0 }.joined(separator: " · "))
+                                .font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                            Spacer()
                         }
-                        .frame(maxWidth: .infinity).padding(.vertical, 8).background(Theme.card2, in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.vertical, 3).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -156,92 +183,103 @@ struct OpeningsView: View {
         }
     }
 
-    private func fixRail(_ b: OpeningBook) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(text: "FIX FIRST")
+    private func fixRail(_ b: OpeningBook, _ toTop: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionLabel(text: "MOVES TO FIX")
+            Text("Spots where your usual move loses ground. Tap one to see it.").font(.system(size: 12.5)).foregroundStyle(Theme.dim)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     ForEach(b.fixes.filter { $0.white == white }) { f in
-                        Button { practice = false; setLine(f.line.compactMap { Move(uci: $0) }); message = "You play \(f.played) here; the book plays \(f.book)." } label: {
+                        Button { practice = false; message = nil; setLine(f.line.compactMap { Move(uci: $0) }); toTop() } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(f.name.map(OpeningNames.family) ?? "Your line").font(.system(size: 12, weight: .heavy)).foregroundStyle(Theme.amber).lineLimit(1)
                                 Text("Play \(f.book), not \(f.played)").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                                Text(movesText(f.lineSan)).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
-                                Text("\(f.games) games · costs ~\(String(format: "%.1f", Double(f.loss) / 100))").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                                Text("Came up in \(f.games) games").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
                             }
-                            .frame(width: 210, alignment: .leading).padding(12)
+                            .frame(width: 190, alignment: .leading).padding(12)
                             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.amber.opacity(0.35)))
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.top, 4)
             }
         }
     }
 
-    private func movesText(_ sans: [String]) -> String {
-        sans.enumerated().map { i, s in i % 2 == 0 ? "\(i / 2 + 1).\(s)" : s }.joined(separator: " ")
-    }
-
-    private func list(_ b: OpeningBook) -> some View {
+    private func list(_ b: OpeningBook, _ toTop: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionLabel(text: "YOUR OPENINGS AS \(white ? "WHITE" : "BLACK")")
             VStack(spacing: 0) {
-                let os = b.openings.filter { $0.white == white }
+                let all = b.openings.filter { $0.white == white }
+                let os = showAll ? all : Array(all.prefix(8))
                 if os.isEmpty { Text("Not enough games yet.").font(.system(size: 14)).foregroundStyle(Theme.dim).padding(14) }
                 ForEach(Array(os.enumerated()), id: \.element.id) { i, o in
                     if i > 0 { Divider().overlay(Theme.line) }
                     Button {
-                        practice = false
-                        expanded = expanded == o.id ? nil : o.id
+                        practice = false; message = nil; toTop()
                         Task { await play(o.line.compactMap { Move(uci: $0) }) }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(o.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).multilineTextAlignment(.leading)
-                                Text("\(o.won)–\(o.lost)–\(o.drawn) · \(o.games) games").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                                Text("\(o.won)–\(o.lost)–\(o.drawn) in \(o.games) games · book to move \(bookEnd(o.line))").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
                             }
                             Spacer()
                             Text("\(Int(o.score.rounded()))%").font(.system(size: 15, weight: .bold).monospacedDigit())
                                 .foregroundStyle(o.score >= 50 ? Theme.green : o.score < 40 ? Theme.red : Theme.amber)
-                            Image(systemName: expanded == o.id ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    if expanded == o.id { tree(from: o.line).padding(.horizontal, 14).padding(.bottom, 10) }
                 }
             }
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-            Text(b.mastersCovered > 0 ? "Book: best-scoring master move (Lichess masters database), checked by Stockfish. Built \(b.built.formatted(.relative(presentation: .named)))."
-                 : "Book: Stockfish's choices (master statistics weren't available). Built \(b.built.formatted(.relative(presentation: .named))).")
+            let hidden = b.openings.filter { $0.white == white }.count - 8
+            if hidden > 0 {
+                Button(showAll ? "Show fewer" : "Show all (\(hidden) more)") { withAnimation(.snappy) { showAll.toggle() } }
+                    .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Theme.amber)
+            }
+            Text("The book move is the best-scoring move masters play (Lichess masters database), checked by Stockfish. Your own move is kept when it's sound. Built \(b.built.formatted(.relative(presentation: .named))).")
                 .font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+            if store.deepening, let p = store.bookProgress {
+                HStack(spacing: 8) {
+                    ProgressView(value: p).tint(Theme.green).frame(width: 80)
+                    Text("Adding master lines past your games…").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                }
+            }
             Button("Rebuild book") { Task { await store.buildBook() } }.font(.system(size: 13, weight: .semibold)).disabled(store.bookProgress != nil)
         }
     }
 
-    /// The book continuation after a named opening: your move, their likely reply, repeated.
-    private func tree(from uci: [String]) -> some View {
+    /// Full move number where the main book line from here runs out.
+    private func bookEnd(_ uci: [String]) -> Int {
         var p = uci.compactMap { Move(uci: $0) }.reduce(Position.start) { $0.played($1) }
-        var steps: [(String, Bool)] = []
-        for _ in 0..<8 {
+        var ply = uci.count
+        for _ in 0..<40 {
             guard let n = store.book?.node(white, p.epd), let c = n.myTurn ? n.bookMove : n.likelyReply, let m = Move(uci: c.uci) else { break }
-            steps.append((c.san, n.myTurn)); p = p.played(m)
+            p = p.played(m); ply += 1
         }
-        return VStack(alignment: .leading, spacing: 6) {
-            if steps.isEmpty { Text("Your games leave the book here.").font(.system(size: 13)).foregroundStyle(Theme.dim) }
-            else {
-                Text("Book continues").font(.system(size: 11, weight: .heavy)).foregroundStyle(Theme.dim)
-                FlowRow(items: steps.map { ($0.1 ? "★ " : "") + $0.0 }, mine: steps.map(\.1))
-            }
-        }
+        return (ply + 1) / 2
+    }
+
+    private var nextMove: Move? {
+        guard let n = node, let c = n.myTurn ? n.bookMove : n.likelyReply else { return nil }
+        return Move(uci: c.uci)
+    }
+
+    private func forward() {
+        replyTask?.cancel(); message = nil
+        guard let m = nextMove, pos.isLegal(m) else { return }
+        line.append(m)
     }
 
     @ViewBuilder private var building: some View {
         Card {
             Text("Building your book").font(Theme.title(22))
-            Text("Check Engine walks your games against Lichess's masters database and Stockfish. It starts once your recent games are reviewed.")
+            Text("Check Engine walks your games, then follows master theory to move 12, checking each move with Stockfish. It starts once your recent games are reviewed.")
                 .font(.system(size: 14)).foregroundStyle(Theme.muted)
             if let p = store.bookProgress { ProgressView(value: p).tint(Theme.green) }
             else if let a = store.analysing { AnalysisProgress(done: a.done, total: a.total, current: a.current) }
@@ -289,9 +327,9 @@ struct OpeningsView: View {
                 message = misses >= 2 ? "✗ Not the book move. Hint: it's \(here[Move(uci: b.uci)!.from].map { String(describing: $0.kind) } ?? "a piece") from \(Move(uci: b.uci)!.from.name)." : "✗ Not the book move. Try again."
                 return   // the board slides the piece back
             }
-            misses = 0; message = "✓ \(b.san)"
+            misses = 0; message = "✓ \(b.san) is right"
         } else if practice, node == nil || node?.bookMove == nil {
-            message = "End of your book for this line."
+            message = nil
         }
         line.append(mv)
         Task { await autoReplyIfNeeded() }
@@ -304,26 +342,8 @@ struct OpeningsView: View {
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, line.count == k, let n = node, let c = n.likelyReply, let m = Move(uci: c.uci), pos.isLegal(m) else { return }
             line.append(m)
-            if practice && node?.bookMove == nil { message = "End of your book for this line. Well played." }
+
         }
     }
 }
 
-/// Wrapping row of move chips.
-struct FlowRow: View {
-    let items: [String]
-    let mine: [Bool]
-    var body: some View {
-        let rows = stride(from: 0, to: items.count, by: 4).map { Array(items.indices[$0..<min($0 + 4, items.count)]) }
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(rows, id: \.self) { r in
-                HStack(spacing: 6) {
-                    ForEach(r, id: \.self) { i in
-                        Text(items[i]).font(.system(size: 13, weight: .semibold)).foregroundStyle(mine[i] ? Theme.amber : Theme.muted)
-                            .padding(.horizontal, 8).padding(.vertical, 4).background(Theme.card2, in: Capsule())
-                    }
-                }
-            }
-        }
-    }
-}
