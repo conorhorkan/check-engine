@@ -75,7 +75,8 @@ enum Backend {
     struct BookInfo { let total: Int; let moves: [MasterMove] }
 
     /// Lichess masters statistics for positions (cached on the backend). Missing ones come back later.
-    static func book(_ epds: [String], maxRounds: Int = 80) async -> [String: BookInfo] {
+    /// `patient`: when Lichess asks for a pause, wait it out instead of returning what there is.
+    static func book(_ epds: [String], maxRounds: Int = 80, patient: Bool = true) async -> [String: BookInfo] {
         guard secret != nil else { return [:] }
         var out: [String: BookInfo] = [:]
         // The backend fetches a few uncached positions per call and returns the rest as pending, so keep asking
@@ -89,7 +90,6 @@ enum Backend {
             let pending = Set(r["pending"] as? [String] ?? [])
             let before = todo.count
             todo = Array(todo.dropFirst(chunk.count)) + chunk.filter { pending.contains($0) }
-            if todo.count >= before { try? await Task.sleep(for: .seconds(2)) }
             for (epd, v) in pos {
                 guard let v = v as? [String: Any], let m = v["masters"] as? [String: Any] else { continue }
                 let total = (m["white"] as? Int ?? 0) + (m["draws"] as? Int ?? 0) + (m["black"] as? Int ?? 0)
@@ -100,6 +100,11 @@ enum Backend {
                 }
                 out[epd] = BookInfo(total: total, moves: moves)
             }
+            if todo.isEmpty { break }
+            if let wait = r["wait"] as? Int {
+                guard patient else { break }
+                try? await Task.sleep(for: .seconds(wait))
+            } else if todo.count >= before { try? await Task.sleep(for: .seconds(2)) }
         }
         return out
     }

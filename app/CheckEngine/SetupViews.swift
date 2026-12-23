@@ -323,6 +323,9 @@ struct SettingsView: View {
                     speedToggles("Puzzles and reports", $puzzleSpeeds, ["bullet", "blitz", "rapid"])
                     speedToggles("Openings", $openingSpeeds, ["bullet", "blitz", "rapid", "daily"])
                 } header: { Text("Games that count") } footer: { Text("Moves made with under 10 seconds left never become puzzles.") }
+                Section {
+                    Picker("Puzzles a day", selection: $store.dailyPuzzles) { ForEach([10, 20, 30, 50], id: \.self) { Text(String($0)).tag($0) } }
+                } footer: { Text("The rest wait their turn. You can always do extra.") }
                 Section("Board") {
                     Picker("Colours", selection: $boardTheme) { Text("Green").tag("green"); Text("Wood").tag("wood") }
                     Toggle("Coordinates", isOn: $coordinates)
@@ -343,7 +346,7 @@ struct SettingsView: View {
                 } header: { Text("Ask Claude") } footer: { Text("Your own Anthropic API key, kept in the Keychain. Capped at $5 a month.") }
                 EngineCheck()
                 Section {
-                    Button("Review games again") { store.reports = [:]; store.cards = [:]; store.save(); store.startAnalysis() }
+                    Button("Review games again") { store.reviewAgain() }
                     Button("Delete my data", role: .destructive) { confirmDelete = true }
                 } header: { Text("Data") } footer: { Text("Deleting removes everything on this phone and on the Check Engine server.") }
                 Section("About") {

@@ -301,7 +301,7 @@ enum OpeningBuilder {
             var seen = Set<String>()
             walks = walks.filter { seen.insert(OpeningBook.key($0.white, $0.pos.epd)).inserted }   // lines that met
             if walks.isEmpty { break }
-            let info = await Backend.book(walks.filter(\.theory).map(\.pos.epd), maxRounds: 1)   // whatever is ready now
+            let info = await Backend.book(walks.filter(\.theory).map(\.pos.epd), maxRounds: 6, patient: false)   // whatever is ready now
             for w in walks {
                 let k = OpeningBook.key(w.white, w.pos.epd), mi = info[w.pos.epd]
                 if let mi, mi.total >= minMasterGames, let n = await theoryNode(mi, w.pos, white: w.white, line: w.line) { nodes[k] = n }
@@ -330,7 +330,7 @@ enum OpeningBuilder {
     }
 
     /// A position from the masters database: their moves, and on your turn the one Stockfish likes best.
-    private static func theoryNode(_ mi: Backend.BookInfo, _ pos: Position, white: Bool, line: [String]) async -> OpeningBook.Node? {
+    private static func theoryNode(_ mi: Backend.BookInfo, _ pos: Position, white: Bool, line: [String], urgent: Bool = false) async -> OpeningBook.Node? {
         let myTurn = pos.whiteToMove == white
         var cands: [String: OpeningBook.Cand] = [:]
         for mm in mi.moves {
@@ -340,12 +340,12 @@ enum OpeningBuilder {
         }
         guard !cands.isEmpty else { return nil }
         if myTurn {
-            let r = await Stockfish.shared.search(fen: pos.fen, depth: 14, multiPV: 3)
+            let r = await Stockfish.shared.search(fen: pos.fen, depth: 14, multiPV: 3, urgent: urgent)
             for l in r.lines { cands[l.move]?.eval = l.score }
             if !cands.values.contains(where: { $0.eval != nil && ($0.masters ?? 0) >= 5 }) {
                 for c in cands.values.sorted(by: { ($0.masters ?? 0) > ($1.masters ?? 0) }).prefix(2) {
                     guard let mv = Move(uci: c.uci) else { continue }
-                    let r2 = await Stockfish.shared.search(fen: pos.played(mv).fen, depth: 12)
+                    let r2 = await Stockfish.shared.search(fen: pos.played(mv).fen, depth: 12, urgent: urgent)
                     cands[c.uci]?.eval = -(r2.best?.score ?? 0)
                 }
             }
@@ -357,8 +357,17 @@ enum OpeningBuilder {
     }
 
     /// Past the masters database: Stockfish's best moves for whoever is to play.
-    private static func engineNode(_ pos: Position, white: Bool, line: [String]) async -> OpeningBook.Node? {
-        let r = await Stockfish.shared.search(fen: pos.fen, depth: 15, multiPV: 3)
+    /// One position on demand, for a branch the book hasn't reached yet.
+    static func node(at pos: Position, white: Bool, line: [String]) async -> OpeningBook.Node? {
+        let mi = await Backend.book([pos.epd], maxRounds: 1, patient: false)[pos.epd]
+        if let mi, mi.total >= minMasterGames, let n = await theoryNode(mi, pos, white: white, line: line, urgent: true) { return n }
+        var n = await engineNode(pos, white: white, line: line, urgent: true)
+        if mi == nil { n?.unchecked = true }
+        return n
+    }
+
+    private static func engineNode(_ pos: Position, white: Bool, line: [String], urgent: Bool = false) async -> OpeningBook.Node? {
+        let r = await Stockfish.shared.search(fen: pos.fen, depth: 15, multiPV: 3, urgent: urgent)
         let myTurn = pos.whiteToMove == white
         let cands = r.lines.enumerated().compactMap { i, l -> OpeningBook.Cand? in
             guard let mv = Move(uci: l.move), pos.isLegal(mv), i == 0 || r.lines[0].score - l.score < 60 else { return nil }

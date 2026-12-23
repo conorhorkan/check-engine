@@ -6,17 +6,17 @@
 //   status   {}                                         -> {username, usernameMissing, prefs, lastCheckedAt}
 //   update   {username?, apnsToken?, apnsEnv?, prefs?}  -> {ok, username}
 //   delete   {}                                         -> {ok}   removes everything stored for the device
-//   book     {positions: [epd, …]}                      -> {positions: {epd: {masters, cloudEval}}, pending: [epd]}
+//   book     {positions: [epd, …]}                      -> {positions: {epd: {masters}}, pending: [epd], wait?: seconds}
 //   content  {key}                                      -> {key, version, body}
 //
 // Deployed with verify_jwt off: the device secret is the credential.
 import {
-  admin, chesscomPlayer, cleanPrefs, cleanUsername, Db, fetchCloudEval, fetchMasters, json, randomSecret, sha256, validEpd,
+  admin, chesscomPlayer, cleanPrefs, cleanUsername, Db, fetchMasters, json, RateLimited, randomSecret, sha256, validEpd,
 } from '../_shared/ce.ts';
 
 const MAX_DEVICES = 500;        // a friends test, not a public service
 const BOOK_MAX_ASK = 60;        // positions per book call
-const BOOK_MAX_FETCH = 6;       // uncached positions fetched from Lichess per call
+const BOOK_MAX_FETCH = 12;      // uncached positions fetched from Lichess per call
 
 type Device = { id: string; username: string; username_missing: boolean; prefs: Record<string, unknown>; last_checked_at: string | null };
 
@@ -62,20 +62,26 @@ Deno.serve(async (req) => {
       const asked = Array.isArray(input.positions) ? [...new Set(input.positions.filter((p) => typeof p === 'string' && validEpd(p as string)))] as string[] : [];
       if (!asked.length) return json({ error: 'positions must be a list of FEN positions (first four fields)' }, 400);
       if (asked.length > BOOK_MAX_ASK) return json({ error: `at most ${BOOK_MAX_ASK} positions per call` }, 400);
-      const { data: hit } = await db.from('ce_book_cache').select('epd, masters, cloud_eval').in('epd', asked);
+      const { data: hit } = await db.from('ce_book_cache').select('epd, masters').in('epd', asked);
       const out: Record<string, unknown> = {};
-      for (const r of hit ?? []) out[r.epd] = { masters: r.masters, cloudEval: r.cloud_eval };
+      for (const r of hit ?? []) out[r.epd] = { masters: r.masters };
       const missing = asked.filter((e) => !(e in out));
       const pending: string[] = [];
-      for (const [i, epd] of missing.entries()) {
-        if (i >= BOOK_MAX_FETCH) { pending.push(epd); continue; }
+      let wait = 0, tried = 0;
+      for (const epd of missing) {
+        if (wait || tried >= BOOK_MAX_FETCH) { pending.push(epd); continue; }
+        tried++;
         try {
-          const [masters, cloudEval] = [await fetchMasters(epd), await fetchCloudEval(epd)];
-          await db.from('ce_book_cache').upsert({ epd, masters, cloud_eval: cloudEval, fetched_at: new Date().toISOString() });
-          out[epd] = { masters, cloudEval };
-        } catch (_e) { pending.push(epd); }   // rate limited or down: the app asks again later
+          const masters = await fetchMasters(epd);
+          await db.from('ce_book_cache').upsert({ epd, masters, fetched_at: new Date().toISOString() });
+          out[epd] = { masters };
+        } catch (e) {   // the app asks again later
+          pending.push(epd);
+          if (e instanceof RateLimited) wait = e.seconds;   // stop asking: Lichess wants a pause
+          console.warn('book', String(e));
+        }
       }
-      return json({ positions: out, pending });
+      return json({ positions: out, pending, ...(wait ? { wait } : {}) });
     }
 
     if (action === 'content') {

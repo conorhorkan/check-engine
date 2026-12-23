@@ -121,10 +121,13 @@ export const epdOf = (fen: string) => fen.trim().split(/\s+/).slice(0, 4).join('
 export const validEpd = (s: string) =>
   /^([pnbrqkPNBRQK1-8]{1,8}\/){7}[pnbrqkPNBRQK1-8]{1,8} [wb] (-|K?Q?k?q?) (-|[a-h][36])$/.test(s);
 
+// Lichess asked us to slow down. Its rule is to wait a full minute.
+export class RateLimited extends Error { seconds = 60; }
+
 async function lichess(url: string) {
   const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
-  if (r.status === 404) return null;              // cloud-eval has no analysis for this position
-  if (r.status === 429) throw new Error('lichess rate limit');
+  if (r.status === 404) return null;
+  if (r.status === 429) throw new RateLimited('lichess rate limit');
   if (!r.ok) throw new Error(`lichess ${r.status}`);
   return await r.json();
 }
@@ -138,11 +141,4 @@ export async function fetchMasters(epd: string) {
     opening: (m.opening as { name?: string } | null)?.name ?? null,
   }));
   return { white: d.white, draws: d.draws, black: d.black, moves, opening: d.opening?.name ?? null };
-}
-export async function fetchCloudEval(epd: string) {
-  const u = new URL('https://lichess.org/api/cloud-eval');
-  u.searchParams.set('fen', `${epd} 0 1`); u.searchParams.set('multiPv', '5');
-  const d = await lichess(u.toString());
-  if (!d) return { pvs: [] };
-  return { depth: d.depth, pvs: (d.pvs ?? []).map((p: Record<string, unknown>) => ({ moves: String(p.moves ?? '').split(' ').slice(0, 8).join(' '), cp: p.cp ?? null, mate: p.mate ?? null })) };
 }

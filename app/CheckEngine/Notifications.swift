@@ -45,7 +45,7 @@ enum Notifications {
                   let at = cal.date(bySettingHour: 19, minute: 30, second: 0, of: day), at > Date() else { continue }
             let content = UNMutableNotificationContent()
             content.title = "15 minutes of training?"
-            let due = AppStore.shared.duePuzzles.count
+            let due = AppStore.shared.dueToday
             content.body = due > 0 ? "\(due) puzzle\(due == 1 ? "" : "s") from your own games are due. Keep the streak going." : "Your daily session is ready."
             content.userInfo = ["route": "/session"]
             content.threadIdentifier = "reminder"

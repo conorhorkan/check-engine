@@ -7,7 +7,8 @@ final class AppStore: ObservableObject {
 
     @Published var games: [ChessCom.Game] = []          // oldest first, all speeds, ~12 months
     @Published var reports: [String: GameReport] = [:]  // by game URL
-    @Published var coached: [String: GameReport] = [:]  // finished games against Stockfish, this run only
+    @Published var coached: [String: GameReport] = [:]  // finished games against Stockfish, newest 100
+    @Published var coachGame: CoachGame?                // the game against Stockfish you haven't finished
     @Published var unread: Set<String> = []
     @Published var cards: [String: PuzzleCard] = [:]    // spaced-repetition state by puzzle id
     @Published var trainedOn: [String] = []             // yyyy-MM-dd days with a finished session
@@ -22,6 +23,10 @@ final class AppStore: ObservableObject {
     @AppStorage("speed") var goalSpeed = "rapid"
     @AppStorage("puzzleSpeeds") var puzzleSpeeds = "rapid,blitz"
     @AppStorage("openingSpeeds") var openingSpeeds = "rapid,blitz,bullet,daily"
+    @AppStorage("dailyPuzzles") var dailyPuzzles = 20
+    @AppStorage("puzzleDay") private var puzzleDay = ""      // the two counts below are for this day
+    @AppStorage("puzzlesTried") private var tried = 0
+    @AppStorage("puzzlesSolved") private var solved = 0
     @AppStorage("analyseCount") var analyseCount = 30
 
     private var monthCache: [String: [ChessCom.Game]] = [:]
@@ -47,24 +52,35 @@ final class AppStore: ObservableObject {
     }
     private var file: URL { dir.appendingPathComponent("state.json") }
     private var bookFile: URL { dir.appendingPathComponent("book.json") }
+    private var coachFile: URL { dir.appendingPathComponent("coach.json") }
+    private struct SavedCoach: Codable { var username: String; var games: [GameReport]; var current: CoachGame? }
 
     private func restore() {
         guard let d = try? Data(contentsOf: file), let s = try? decoder.decode(Saved.self, from: d), s.username == username else { return }
         monthCache = s.months; reports = s.reports; unread = s.unread; cards = s.cards; trainedOn = s.trainedOn
         games = Self.flatten(monthCache)
         if let b = try? Data(contentsOf: bookFile), let book = try? decoder.decode(OpeningBook.self, from: b), book.username == username { self.book = book }
+        if let c = try? Data(contentsOf: coachFile), let c = try? decoder.decode(SavedCoach.self, from: c), c.username == username {
+            coached = Dictionary(c.games.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }); coachGame = c.current
+        }
+        addOpeningCards()
     }
     func save() {
         let s = Saved(username: username, months: monthCache, reports: reports, unread: unread, cards: cards, trainedOn: trainedOn)
         if let d = try? encoder.encode(s) { try? d.write(to: file, options: .atomic) }
         if let book, let d = try? encoder.encode(book) { try? d.write(to: bookFile, options: .atomic) }
     }
+    func saveCoach() {
+        let s = SavedCoach(username: username, games: Array(coached.values), current: coachGame)
+        if let d = try? encoder.encode(s) { try? d.write(to: coachFile, options: .atomic) }
+    }
     private let encoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .secondsSince1970; return e }()
     private let decoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .secondsSince1970; return d }()
 
     /// Forget everything (change of player).
     func reset() {
-        monthCache = [:]; games = []; reports = [:]; unread = []; cards = [:]; trainedOn = []; book = nil
+        monthCache = [:]; games = []; reports = [:]; unread = []; cards = [:]; trainedOn = []; book = nil; coached = [:]; coachGame = nil; tried = 0; solved = 0
+        try? FileManager.default.removeItem(at: coachFile)
         try? FileManager.default.removeItem(at: file); try? FileManager.default.removeItem(at: bookFile)
     }
 
@@ -170,7 +186,7 @@ final class AppStore: ObservableObject {
         guard username == user else { bookProgress = nil; return }
         // Keep the lines already followed past your games, so a rebuild never makes the book shallower.
         if let old, old.username == user { for (k, n) in old.nodes where n.fromMasters && (n.engine != true || old.version == b.version) && b.nodes[k] == nil { b.nodes[k] = n } }
-        book = b; bookProgress = nil; save()
+        book = b; bookProgress = nil; addOpeningCards(); save()
         await deepenBook()
     }
 
@@ -180,17 +196,44 @@ final class AppStore: ObservableObject {
         bookProgress = 0; deepening = true
         let user = username
         let d = await OpeningBuilder.extend(b, progress: { p in Task { @MainActor in self.bookProgress = p } },
-                                            partial: { p in Task { @MainActor in if self.username == user, self.deepening { self.book = p; self.save() } } })
+                                            partial: { p in Task { @MainActor in if self.username == user, self.deepening { self.adopt(p); self.save() } } })
         guard username == user else { bookProgress = nil; deepening = false; return }
-        book = d; bookProgress = nil; deepening = false; save()
+        adopt(d); bookProgress = nil; deepening = false; save()
+    }
+    /// Takes the deepened book, keeping branches you opened while it was being worked on.
+    private func adopt(_ b: OpeningBook) {
+        var b = b
+        b.nodes.merge(book?.nodes ?? [:]) { new, _ in new }
+        book = b
     }
 
     // MARK: puzzles
 
-    private func addPuzzles(from r: GameReport) {
+    /// Keeps a game against Stockfish and makes puzzles from its mistakes. `only`: just that move, for one you took back.
+    func addCoached(_ r: GameReport, only: Int? = nil) {
+        coached[r.id] = r
+        for old in coached.values.sorted(by: { $0.ended > $1.ended }).dropFirst(100) {
+            coached[old.id] = nil
+            cards = cards.filter { $0.value.game != old.id }
+        }
+        if only == nil { coachGame = nil }
+        addPuzzles(from: r, only: only)
+        saveCoach(); save()
+        Task { await preparePuzzles(game: r.id) }
+    }
+    var coachHistory: [GameReport] { coached.values.filter { $0.timeClass == "coach" }.sorted { $0.ended > $1.ended } }
+
+    /// Review every game again from scratch. Openings you're learning and games against Stockfish stay.
+    func reviewAgain() {
+        reports = [:]
+        cards = cards.filter { $0.value.kind == .opening || coached[$0.value.game] != nil }
+        save(); startAnalysis()
+    }
+
+    private func addPuzzles(from r: GameReport, only: Int? = nil) {
         let speeds = Set(puzzleSpeeds.split(separator: ","))
-        guard speeds.contains(Substring(r.timeClass)) else { return }
-        for (i, m) in r.moves.enumerated() where m.mine && [.mistake, .blunder].contains(m.category) {
+        guard speeds.contains(Substring(r.timeClass)) || r.timeClass.hasPrefix("coach") else { return }
+        for (i, m) in r.moves.enumerated() where (only == nil || only == i) && m.mine && [.mistake, .blunder].contains(m.category) {
             // Skip moves made in time trouble: the lesson there is the clock, not the position.
             if let c = m.clock, c < 10 { continue }
             let id = "\(r.id)#\(i)"
@@ -206,7 +249,7 @@ final class AppStore: ObservableObject {
             .sorted { $0.due < $1.due }.map(\.id)
         let batch = todo.prefix(limit)
         for (i, id) in batch.enumerated() {
-            guard username == user, let c = cards[id], let r = reports[c.game], c.ply < r.moves.count else { continue }
+            guard username == user, let c = cards[id], let r = report(c.game), c.ply < r.moves.count else { continue }
             let line = await PuzzleMaker.make(r, ply: c.ply)
             guard username == user else { return }
             cards[id]?.line = line
@@ -215,14 +258,53 @@ final class AppStore: ObservableObject {
     }
 
     var duePuzzles: [PuzzleCard] {
-        cards.values.filter { $0.kind == .move && $0.line?.skip != true && $0.due <= Date() && reports[$0.game] != nil }.sorted { $0.due < $1.due }
+        cards.values.filter { $0.kind == .move && $0.line?.skip != true && $0.due <= Date() && report($0.game) != nil }.sorted { $0.due < $1.due }
     }
     var dueThreats: [PuzzleCard] {
-        cards.values.filter { $0.kind == .threat && $0.due <= Date() && reports[$0.game] != nil }.sorted { $0.due < $1.due }
+        cards.values.filter { $0.kind == .threat && $0.due <= Date() && report($0.game) != nil }.sorted { $0.due < $1.due }
     }
-    func grade(_ id: String, solved: Bool) {
+    func grade(_ id: String, solved ok: Bool) {
         guard var c = cards[id] else { return }
-        c.grade(solved: solved); cards[id] = c; save()
+        c.grade(solved: ok); cards[id] = c; save()
+        if c.kind == .move {
+            if puzzleDay != today { puzzleDay = today; tried = 0; solved = 0 }
+            tried += 1; if ok { solved += 1 }
+        }
+    }
+    private var today: String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date()) }
+    var solvedToday: Int { puzzleDay == today ? solved : 0 }
+    /// What's left of today's puzzles: everything due, up to the daily limit.
+    var dueToday: Int { min(duePuzzles.count, max(0, dailyPuzzles - (puzzleDay == today ? tried : 0))) }
+
+    // Opening moves to review, on the same schedule as puzzles.
+    static func openingID(_ white: Bool, _ epd: String) -> String { "o " + OpeningBook.key(white, epd) }
+    /// Moves to fix come up for review by themselves; the rest are added when you miss them in practice.
+    private func addOpeningCards() {
+        for f in book?.fixes ?? [] {
+            let id = Self.openingID(f.white, f.epd)
+            if cards[id] == nil { cards[id] = PuzzleCard(id: id, game: "", ply: f.line.count, kind: .opening) }
+        }
+    }
+    func openingNode(_ c: PuzzleCard) -> OpeningBook.Node? {
+        guard let n = book?.nodes[String(c.id.dropFirst(2))], n.bookMove != nil, n.line != nil else { return nil }
+        return n
+    }
+    var dueOpenings: [PuzzleCard] {
+        cards.values.filter { $0.kind == .opening && $0.due <= Date() && openingNode($0) != nil }.sorted { ($0.due, $0.id) < ($1.due, $1.id) }
+    }
+    /// A book move found or missed in practice.
+    func practised(_ n: OpeningBook.Node, found: Bool) {
+        let id = Self.openingID(n.white, n.epd)
+        if let c = cards[id] { if !found || c.due <= Date() { grade(id, solved: found) } }
+        else if !found { cards[id] = PuzzleCard(id: id, game: "", ply: n.line?.count ?? 0, kind: .opening); grade(id, solved: false) }
+    }
+    /// Works out a position the book hasn't reached. True if it added one.
+    func fillBook(_ white: Bool, _ pos: Position, line: [String]) async -> Bool {
+        let k = OpeningBook.key(white, pos.epd), user = username
+        guard book != nil, book?.nodes[k] == nil, !pos.legalMoves().isEmpty,
+              let n = await OpeningBuilder.node(at: pos, white: white, line: line), username == user, book?.nodes[k] == nil else { return false }
+        book?.nodes[k] = n
+        return true
     }
     var streak: Int {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
@@ -243,9 +325,17 @@ final class AppStore: ObservableObject {
     }
 }
 
+/// A game against Stockfish in progress, so you can leave and come back.
+struct CoachGame: Codable {
+    let elo: Int
+    let white: Bool
+    let moves: [String]
+    let evals: [Int?]
+}
+
 /// One puzzle's spaced-repetition state (Leitner boxes: 1, 3, 7, 16, 35 days).
 struct PuzzleCard: Codable, Identifiable {
-    enum Kind: String, Codable { case move, threat }
+    enum Kind: String, Codable { case move, threat, opening }
     let id: String
     let game: String
     let ply: Int

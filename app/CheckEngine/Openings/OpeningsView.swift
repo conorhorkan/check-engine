@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Combined layout: pinned board + practice bar, fix rail, grouped opening list.
-/// Opponent replies play automatically (most likely by your games, then masters).
+/// Opponent replies play automatically: the usual one when you browse, a mix of them when you practise.
 struct OpeningsView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var focus = OpeningFocus.shared
@@ -14,6 +14,11 @@ struct OpeningsView: View {
     @State private var message: String?
     @State private var replyTask: Task<Void, Never>?
     @State private var askClaude = false
+    @State private var filling = false           // working out positions the book hasn't reached
+    @State private var review: [String]?         // cards left in the review, the current one first
+    @State private var reviewTotal = 0
+    @State private var reviewRight = 0
+    @State private var keepLine = false          // the colour is about to change along with the line
 
     private var pos: Position { line.reduce(Position.start) { $0.played($1) } }
     private var node: OpeningBook.Node? { store.book?.node(white, pos.epd) }
@@ -34,6 +39,7 @@ struct OpeningsView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         coach.id("top")
                         if let b = store.book {
+                            if !practice { reviewCard { proxy.scrollTo("top") } }
                             if !practice && !b.fixes.filter({ $0.white == white }).isEmpty { fixRail(b) { proxy.scrollTo("top") } }
                             if !practice { list(b) { proxy.scrollTo("top") } }
                         } else { building }
@@ -45,7 +51,11 @@ struct OpeningsView: View {
         .background(Theme.bg)
         .onAppear { applyFocus() }
         .onChange(of: focus.epd) { _, _ in applyFocus() }
-        .onChange(of: white) { _, _ in practice = false; message = nil; reset() }
+        .task(id: OpeningBook.key(white, pos.epd) + (practice ? "p" : "")) { await fillBranches() }
+        .onChange(of: white) { _, _ in
+            if keepLine { keepLine = false; return }
+            practice = false; message = nil; reset()
+        }
         .onChange(of: line) { _, _ in showOthers = false }
         .sheet(isPresented: $askClaude) { AskClaudeSheet(position: pos, line: line, opening: name, node: node, playingWhite: white) }
     }
@@ -72,10 +82,11 @@ struct OpeningsView: View {
     /// Start · back · next book move · practice · Ask Claude.
     private var controls: some View {
         HStack(spacing: 8) {
-            iconButton("backward.end.fill", "Back to the start") { practice = false; message = nil; reset() }.disabled(line.isEmpty)
-            iconButton("chevron.backward", "Back one move") { back() }.disabled(line.isEmpty)
+            iconButton("backward.end.fill", "Back to the start") { practice = false; message = nil; reset() }.disabled(line.isEmpty || review != nil)
+            iconButton("chevron.backward", "Back one move") { back() }.disabled(line.isEmpty || review != nil)
             iconButton("chevron.forward", "Next book move") { forward() }.disabled(nextMove == nil || practice)
             Button {
+                if review != nil { endReview(); return }
                 practice.toggle(); misses = 0; message = nil
                 if practice { if line.isEmpty { reset() } else { Task { await autoReplyIfNeeded() } } }
             } label: {
@@ -104,40 +115,158 @@ struct OpeningsView: View {
             if store.book == nil {
                 Text("Your book is still being built.").font(.system(size: 15)).foregroundStyle(Theme.muted)
             } else if let n = node, n.myTurn, let b = n.bookMove {
-                SectionLabel(text: practice ? "YOUR MOVE · FIND THE BOOK MOVE" : "YOUR MOVE")
+                SectionLabel(text: review != nil ? "REVIEW · \(reviewTotal - (review?.count ?? 0) + 1) OF \(reviewTotal)" : practice ? "YOUR MOVE · FIND THE BOOK MOVE" : "YOUR MOVE")
                 if practice {
-                    Text("Play the move on the board.").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    Text(review != nil ? "Find your book move for \(white ? "White" : "Black")." : "Play the move on the board.").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
                 } else {
                     Text("Play \(b.san)").font(Theme.title(28)).foregroundStyle(Theme.amber)
                     Text(why(b, in: n)).font(.system(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    if let m = Move(uci: b.uci) { branches(after: [m]) }
                     otherMoves(n)
                 }
             } else if let n = node, !n.myTurn, let r = n.likelyReply {
                 SectionLabel(text: "\(white ? "BLACK" : "WHITE") TO MOVE")
-                Text(autoReply ? "They usually play \(r.san)" : "Most likely: \(r.san)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                let alts = n.cands.sorted { ($0.mine, $0.masters ?? 0) > ($1.mine, $1.masters ?? 0) }.prefix(4)
-                HStack(spacing: 6) {
-                    ForEach(Array(alts), id: \.uci) { c in
-                        Button { if let m = Move(uci: c.uci) { replyTask?.cancel(); line.append(m) } } label: {
-                            VStack(spacing: 2) {
-                                Text(c.san).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                                Text(c.mine > 0 ? "you met \(c.mine)×" : c.masters.map { "\(Int($0.rounded()))% of masters" } ?? "Stockfish").font(.system(size: 10.5)).foregroundStyle(Theme.dim)
-                            }
-                            .frame(maxWidth: .infinity).padding(.vertical, 7).background(Theme.card2, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Text("Tap one to see how you answer it.").font(.system(size: 12)).foregroundStyle(Theme.dim)
+                Text(review != nil ? "Next one coming up…" : practice ? "They're thinking…" : "They usually play \(r.san)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                if !practice { branches(after: []) }
             } else if line.isEmpty {
                 SectionLabel(text: "HOW THIS WORKS")
                 Text("Pick an opening below, or tap ›. Each time it's your move you'll see the one to play and why. Practise tests you on it.")
                     .font(.system(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            } else if filling {
+                SectionLabel(text: "NEW BRANCH")
+                Text("Stockfish is working out your answer…").font(.system(size: 15)).foregroundStyle(Theme.muted)
             } else {
                 SectionLabel(text: "END OF YOUR BOOK")
                 Text(practice ? "Line complete. Well played." : "Past here, play on general principles, or tap ✦ to ask Claude for the plan.")
                     .font(.system(size: 15)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    /// "If they play this, you play that": their common replies after `moves`, with your answer to each.
+    private struct Branch: Identifiable { var id: String { reply.uci }; let reply: OpeningBook.Cand; let how: String; let answer: OpeningBook.Cand? }
+
+    private func replies(_ n: OpeningBook.Node) -> [OpeningBook.Cand] {
+        let met = n.cands.reduce(0) { $0 + $1.mine }
+        return Array(n.cands.filter { Double($0.mine) / Double(max(met, 1)) >= 0.03 || ($0.masters ?? 0) >= 8 || ($0.masters == nil && $0.mine == 0) }
+            .sorted { ($0.mine, $0.masters ?? 0, $0.eval ?? -99999) > ($1.mine, $1.masters ?? 0, $1.eval ?? -99999) }.prefix(4))
+    }
+
+    @ViewBuilder private func branches(after moves: [Move]) -> some View {
+        let p = moves.reduce(pos) { $0.played($1) }
+        if let n = store.book?.node(white, p.epd), !n.myTurn {
+            let met = n.cands.reduce(0) { $0 + $1.mine }
+            let rows = replies(n).map { c in
+                Branch(reply: c, how: c.mine > 0 ? (met >= 5 ? "\(Int((Double(c.mine) / Double(met) * 100).rounded()))% of your games" : "met \(c.mine)×")
+                       : c.masters.map { "\(Int($0.rounded()))% of masters" } ?? "Stockfish",
+                       answer: Move(uci: c.uci).flatMap { store.book?.node(white, p.played($0).epd)?.bookMove })
+            }
+            if !rows.isEmpty {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("IF THEY PLAY").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("YOU PLAY")
+                        Color.clear.frame(width: 12, height: 1)
+                    }
+                    .font(.system(size: 10, weight: .heavy)).tracking(0.8).foregroundStyle(Theme.dim).padding(.bottom, 4)
+                    ForEach(rows) { r in
+                        Divider().overlay(Theme.line)
+                        Button {
+                            guard let m = Move(uci: r.reply.uci) else { return }
+                            replyTask?.cancel(); message = nil; line += moves + [m]
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(r.reply.san).font(.system(size: 16, weight: .bold)).foregroundStyle(.white).frame(width: 58, alignment: .leading)
+                                Text(r.how).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                                Spacer()
+                                Text(r.answer?.san ?? "…").font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.amber)
+                                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.dim).frame(width: 12)
+                            }
+                            .padding(.vertical, 9).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("If they play \(r.reply.san), you play \(r.answer?.san ?? "not worked out yet"). \(r.how).")
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    /// Fills in what the branch table needs here: this position, the one after your move, and your answer to each reply.
+    private func fillBranches() async {
+        guard store.book != nil, !practice, line.count < 40 else { return }
+        try? await Task.sleep(for: .milliseconds(500))   // not while moves are being played out
+        guard !Task.isCancelled else { return }
+        let start = pos, w = white
+        var moves = line.map(\.uci), added = false
+        filling = true
+        defer { filling = false; if added { store.save() } }
+        func fill(_ p: Position, _ l: [String]) async { if await store.fillBook(w, p, line: l) { added = true } }
+        await fill(start, moves)
+        guard !Task.isCancelled else { return }
+        var p = start
+        if start.whiteToMove == w {
+            guard let b = store.book?.node(w, start.epd)?.bookMove, let m = Move(uci: b.uci) else { return }
+            p = start.played(m); moves.append(b.uci)
+            await fill(p, moves)
+        }
+        guard !Task.isCancelled, let n = store.book?.node(w, p.epd) else { return }
+        for c in replies(n) {
+            guard !Task.isCancelled, let m = Move(uci: c.uci) else { return }
+            await fill(p.played(m), moves + [c.uci])
+        }
+        if start.whiteToMove != w { await autoReplyIfNeeded() }   // the reply wasn't known when you moved
+    }
+
+    // MARK: review
+
+    @ViewBuilder private func reviewCard(_ toTop: @escaping () -> Void) -> some View {
+        let due = store.dueOpenings
+        if !due.isEmpty {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(due.count) move\(due.count == 1 ? "" : "s") to review").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    Text("Ones you get wrong, brought back on a schedule").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                }
+                Spacer()
+                Button {
+                    toTop(); review = due.prefix(10).map(\.id); reviewTotal = review!.count; reviewRight = 0
+                    message = nil; showCard()
+                } label: {
+                    Text("Review").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 10).background(Theme.green, in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    /// Puts the next card's position on the board, or finishes.
+    private func showCard() {
+        replyTask?.cancel()
+        while let id = review?.first {
+            if let c = store.cards[id], let n = store.openingNode(c) {
+                if white != n.white { keepLine = true; white = n.white }
+                practice = true; misses = 0
+                line = (n.line ?? []).compactMap { Move(uci: $0) }
+                return
+            }
+            review?.removeFirst()
+        }
+        let right = reviewRight, total = reviewTotal
+        endReview(); message = "✓ Review done: \(right) of \(total) first try"
+    }
+
+    private func endReview() { review = nil; practice = false; message = nil; misses = 0; reset() }
+
+    private func nextCard() {
+        let id = review?.first
+        replyTask = Task {
+            try? await Task.sleep(for: .milliseconds(1300))
+            guard !Task.isCancelled, review?.first == id, review != nil else { return }
+            review?.removeFirst(); message = nil; showCard()
         }
     }
 
@@ -310,7 +439,7 @@ struct OpeningsView: View {
         for w in [true, false] {
             if let k = b.nodes.first(where: { $0.value.epd == epd && $0.value.white == w })?.value,
                let fix = b.fixes.first(where: { $0.epd == k.epd }) {
-                white = w; setLine(fix.line.compactMap { Move(uci: $0) }); practice = true; return
+                if white != w { keepLine = true; white = w }; setLine(fix.line.compactMap { Move(uci: $0) }); practice = true; return
             }
         }
         // Not a fix: find the line through any game tree node.
@@ -319,15 +448,19 @@ struct OpeningsView: View {
 
     private func userMove(_ m: Move) {
         let here = pos
+        if review != nil && here.whiteToMove != white { return }   // the next card is on its way
         guard here.isLegal(m) || here.isLegal(Move(from: m.from, to: m.to, promo: .queen)) else { return }
         let mv = here.isLegal(m) ? m : Move(from: m.from, to: m.to, promo: .queen)
         if practice, here.whiteToMove == white, let n = node, let b = n.bookMove {
             if mv.uci != b.uci {
                 misses += 1
+                if misses == 1 { store.practised(n, found: false) }
                 message = misses >= 2 ? "✗ Not the book move. Hint: it's \(here[Move(uci: b.uci)!.from].map { String(describing: $0.kind) } ?? "a piece") from \(Move(uci: b.uci)!.from.name)." : "✗ Not the book move. Try again."
                 return   // the board slides the piece back
             }
-            misses = 0; message = "✓ \(b.san) is right"
+            if misses == 0 { store.practised(n, found: true); reviewRight += 1 }
+            message = "✓ \(b.san) is right" + (review != nil && misses > 0 ? ". It'll come back tomorrow" : ""); misses = 0
+            if review != nil { line.append(mv); nextCard(); return }
         } else if practice, node == nil || node?.bookMove == nil {
             message = nil
         }
@@ -340,10 +473,19 @@ struct OpeningsView: View {
         let k = line.count
         replyTask = Task {
             try? await Task.sleep(for: .milliseconds(650))
-            guard !Task.isCancelled, line.count == k, let n = node, let c = n.likelyReply, let m = Move(uci: c.uci), pos.isLegal(m) else { return }
+            guard !Task.isCancelled, line.count == k, let n = node, let c = practice ? mixedReply(n) : n.likelyReply, let m = Move(uci: c.uci), pos.isLegal(m) else { return }
             line.append(m)
-
         }
+    }
+
+    /// In practice the opponent varies, by how often you face each reply, among the ones the book answers.
+    private func mixedReply(_ n: OpeningBook.Node) -> OpeningBook.Cand? {
+        let known = replies(n).filter { c in Move(uci: c.uci).flatMap { store.book?.node(white, pos.played($0).epd)?.bookMove } != nil }
+        let met = known.reduce(0) { $0 + $1.mine } > 0
+        let weights = known.map { met ? Double($0.mine) : max($0.masters ?? 0, 1) }
+        var x = Double.random(in: 0..<max(weights.reduce(0, +), 0.001))
+        for (c, w) in zip(known, weights) { x -= w; if x < 0 { return c } }
+        return n.likelyReply
     }
 }
 

@@ -12,7 +12,10 @@ struct Puzzle {
         return PuzzleLine(moves: [move.best], accept: [[move.best] + (move.altClose && move.alt != nil ? [move.alt!] : [])])
     }
     var context: String {
-        "\(report.result == "win" ? "Won" : report.result == "draw" ? "Drew" : "Lost") vs \(report.oppRating) · \(report.ended.formatted(.dateTime.month(.abbreviated).day())) · \(report.moveNumber(card.ply)) you played \(move.san)"
+        if report.timeClass.hasPrefix("coach") {
+            return "Against Stockfish \(String(report.oppRating)) · \(report.ended.formatted(.dateTime.month(.abbreviated).day())) · \(report.moveNumber(card.ply)) you played \(move.san)"
+        }
+        return "\(report.result == "win" ? "Won" : report.result == "draw" ? "Drew" : "Lost") vs \(report.oppRating) · \(report.ended.formatted(.dateTime.month(.abbreviated).day())) · \(report.moveNumber(card.ply)) you played \(move.san)"
     }
 }
 
@@ -22,7 +25,7 @@ struct PuzzlesView: View {
     @EnvironmentObject private var router: Router
 
     @State private var queue: [String] = []
-    @State private var solvedToday = 0
+    @State private var theme = ""            // "" is every theme
     @State private var current: Puzzle?
     @State private var board: Position = .start
     @State private var last: Move?
@@ -46,16 +49,17 @@ struct PuzzlesView: View {
                     Text("Puzzles").font(Theme.title())
                 }
                 Spacer()
+                themeMenu
                 NavigationLink(value: Route.threats) {
-                    Label("Spot threats", systemImage: "eye").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                    Label("Threats", systemImage: "eye").font(.system(size: 13, weight: .bold)).lineLimit(1).fixedSize().foregroundStyle(.white)
                         .padding(.horizontal, 12).padding(.vertical, 9).background(Theme.card, in: Capsule())
                 }
             }
             .padding(.horizontal, 16).padding(.top, 8)
             HStack {
                 FlapStat(label: "STREAK", value: String(store.streak), width: 2)
-                FlapStat(label: "SOLVED", value: String(solvedToday), width: 2)
-                FlapStat(label: "DUE", value: String(store.duePuzzles.count), width: 3)
+                FlapStat(label: "SOLVED", value: String(store.solvedToday), width: 2)
+                FlapStat(label: "DUE", value: String(store.dueToday), width: 2)
             }
             .padding(.vertical, 12)
             if let p = current {
@@ -77,17 +81,36 @@ struct PuzzlesView: View {
         .onChange(of: store.cards.count) { _, _ in if current == nil && !sessionDone { startSession() } }
     }
 
+    private func matches(_ c: PuzzleCard) -> Bool { theme.isEmpty || c.line?.theme == theme }
+
+    /// Pick one kind of puzzle. Only the kinds you have are listed.
+    private var themeMenu: some View {
+        let ready = store.cards.values.filter { $0.kind == .move && $0.line?.skip == false && store.report($0.game) != nil }
+        let counts = Dictionary(grouping: ready) { $0.line?.theme ?? "" }.mapValues(\.count).filter { !$0.key.isEmpty }
+        return Menu {
+            Picker("Theme", selection: $theme) {
+                Text("All themes").tag("")
+                ForEach(counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }, id: \.self) { Text("\($0) (\(counts[$0]!))").tag($0) }
+            }
+        } label: {
+            Label(theme.isEmpty ? "Theme" : theme, systemImage: "line.3.horizontal.decrease").font(.system(size: 13, weight: .bold)).lineLimit(1)
+                .foregroundStyle(theme.isEmpty ? .white : Theme.amber)
+                .padding(.horizontal, 12).padding(.vertical, 9).background(Theme.card, in: Capsule())
+        }
+        .onChange(of: theme) { _, _ in startSession() }
+    }
+
     private func startSession() {
         sessionDone = false
         // Ones you've missed first, then the longest. Skip any whose solution isn't checked yet, if there are enough.
         func order(_ c: [PuzzleCard]) -> [PuzzleCard] {
             c.sorted { ($0.misses > 0 ? 1 : 0, $0.line?.length ?? 0, $1.due) > ($1.misses > 0 ? 1 : 0, $1.line?.length ?? 0, $0.due) }
         }
-        let due = store.duePuzzles, ready = due.filter { $0.line != nil }
+        let due = store.duePuzzles.filter(matches), ready = due.filter { $0.line != nil }
         var ids = order(ready.count >= 6 ? ready : due).prefix(10).map(\.id)
         if ids.count < 6 {
             // Top up with the puzzles you've found hardest, even if not due yet.
-            let extra = store.cards.values.filter { $0.kind == .move && $0.line?.skip != true && !ids.contains($0.id) && store.reports[$0.game] != nil }
+            let extra = store.cards.values.filter { $0.kind == .move && $0.line?.skip != true && !ids.contains($0.id) && matches($0) && store.report($0.game) != nil }
                 .sorted { ($0.box, $0.due) < ($1.box, $1.due) }.prefix(6 - ids.count).map(\.id)
             ids += extra
         }
@@ -97,7 +120,7 @@ struct PuzzlesView: View {
 
     private func next() {
         arrows = []; misses = 0; state = .solving; last = nil; hintSquare = nil; step = 0; otherAnswer = false; triedGameMove = false
-        guard let id = queue.first, let c = store.cards[id], let r = store.reports[c.game] else {
+        guard let id = queue.first, let c = store.cards[id], let r = store.report(c.game) else {
             if current != nil { sessionDone = true; store.markTrained() }
             current = nil; return
         }
@@ -134,7 +157,6 @@ struct PuzzlesView: View {
             return
         }
         otherAnswer = !onLine
-        if misses == 0 { solvedToday += 1 }
         store.grade(p.card.id, solved: misses == 0)
         state = .solved
     }
@@ -240,12 +262,12 @@ struct PuzzlesView: View {
         if sessionDone {
             Card {
                 Text("Session done").font(Theme.title(24))
-                Text("You solved \(solvedToday) today. Your streak is \(store.streak) day\(store.streak == 1 ? "" : "s"). Puzzles you missed come back tomorrow.")
+                Text("You solved \(store.solvedToday) today\(store.dueToday > 0 ? ", with \(store.dueToday) to go" : ". That's all of today's puzzles"). Your streak is \(store.streak) day\(store.streak == 1 ? "" : "s"). Puzzles you missed come back tomorrow.")
                     .font(.system(size: 15)).foregroundStyle(Theme.muted)
                 NavigationLink(value: Route.threats) { Text("Spot threats next") }.buttonStyle(SecondaryStyle(primary: true))
-                Button("Another round") { startSession() }.buttonStyle(SecondaryStyle())
+                Button(store.dueToday > 0 ? "Next round" : "Do extra") { startSession() }.buttonStyle(SecondaryStyle())
             }
-        } else if store.cards.isEmpty {
+        } else if !store.cards.values.contains(where: { $0.kind == .move }) {
             Card {
                 Text("No puzzles yet").font(Theme.title(24))
                 Text(store.analysing != nil
@@ -277,7 +299,7 @@ struct ThreatSpotterView: View {
     var body: some View {
         VStack(spacing: 10) {
             ScreenHeader(label: "THREAT SPOTTER", title: "What do they threaten?").padding(.horizontal, 16)
-            if index < ids.count, let c = store.cards[ids[index]], let r = store.reports[c.game], let threat = r.moves[c.ply].threat,
+            if index < ids.count, let c = store.cards[ids[index]], let r = store.report(c.game), let threat = r.moves[c.ply].threat,
                let passed = r.position(before: c.ply).passed() {
                 let t = Move(uci: threat)!
                 BoardView(position: passed, flipped: !r.playedWhite, movable: result == nil,
@@ -302,6 +324,9 @@ struct ThreatSpotterView: View {
                 Spacer()
                 if result != nil {
                     PrimaryButton(title: index + 1 < ids.count ? "Next position" : "Finish") { index += 1; result = nil; tries = 0 }
+                        .padding(.horizontal, 16).padding(.bottom, 10)
+                } else {
+                    Button("Show me") { result = false; store.grade(c.id, solved: false) }.buttonStyle(SecondaryStyle())
                         .padding(.horizontal, 16).padding(.bottom, 10)
                 }
             } else {

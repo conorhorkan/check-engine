@@ -45,8 +45,19 @@ struct CoachView: View {
     // MARK: setup
 
     private var setup: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ScrollView { VStack(alignment: .leading, spacing: 14) {
             ScreenHeader(label: "COACHED GAME", title: "Play Stockfish")
+            if let g = store.coachGame {
+                Card {
+                    SectionLabel(text: "UNFINISHED GAME")
+                    HStack {
+                        Text("Move \(g.moves.count / 2 + 1) as \(g.white ? "White" : "Black") vs \(String(g.elo))").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                        Spacer()
+                        Button("Resume") { resume(g) }.font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 16).padding(.vertical, 9).background(Theme.green, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
             Card {
                 SectionLabel(text: "STRENGTH")
                 HStack(alignment: .firstTextBaseline) {
@@ -72,10 +83,37 @@ struct CoachView: View {
                 }
                 .tint(Theme.green)
             }
-            PrimaryButton(title: "Start game") { start() }
-            Spacer()
+            PrimaryButton(title: store.coachGame == nil ? "Start game" : "Start a new game") { start() }
+            history
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 16).padding(.bottom, 24) }
+    }
+
+    @ViewBuilder private var history: some View {
+        let past = store.coachHistory.prefix(10)
+        if !past.isEmpty {
+            SectionLabel(text: "PAST GAMES").padding(.top, 6)
+            VStack(spacing: 0) {
+                ForEach(Array(past.enumerated()), id: \.element.id) { i, r in
+                    if i > 0 { Divider().overlay(Theme.line) }
+                    NavigationLink(value: Route.review(r.id, r.keyPly ?? 0)) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(r.result == "win" ? "Beat" : r.result == "draw" ? "Drew with" : "Lost to") Stockfish \(String(r.oppRating))").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                                Text("\(r.ended.formatted(.dateTime.month(.abbreviated).day())) · \((r.moves.count + 1) / 2) moves · \(r.opening.map(OpeningNames.family) ?? "No opening")").font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                            }
+                            Spacer()
+                            Text("\(Int(r.accuracy.rounded()))%").font(.system(size: 15, weight: .bold).monospacedDigit()).foregroundStyle(.white)
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+            Text("The percentage is your accuracy. Mistakes from these games come up in Puzzles.").font(.system(size: 12)).foregroundStyle(Theme.dim)
+        }
     }
 
     // MARK: game
@@ -210,6 +248,7 @@ struct CoachView: View {
 
     private func start() {
         game += 1
+        store.coachGame = nil; store.saveCoach()
         white = colour == "random" ? Bool.random() : colour == "white"
         positions = [.start]; moves = []; evals = [nil]; lines = [[]]
         feedback = nil; report = nil; resigned = false; punish = nil; alternatives = []; clearHint()
@@ -217,11 +256,29 @@ struct CoachView: View {
         if white { prepare() } else { Task { await reply() } }
     }
 
+    private func resume(_ g: CoachGame) {
+        game += 1
+        elo = g.elo; white = g.white
+        positions = [.start]; moves = []
+        for m in g.moves.compactMap({ Move(uci: $0) }) where pos.isLegal(m) { positions.append(pos.played(m)); moves.append(m) }
+        evals = positions.indices.map { $0 < g.evals.count ? g.evals[$0] : nil }
+        lines = positions.map { _ in [] }
+        feedback = nil; report = nil; resigned = false; punish = nil; alternatives = []
+        playing = true
+        if pos.whiteToMove == white { prepare() } else { Task { await reply() } }
+    }
+
+    /// Remembers the game each time it's your move, so you can leave and come back.
+    private func keep() {
+        guard !moves.isEmpty else { return }
+        store.coachGame = CoachGame(elo: elo, white: white, moves: moves.map(\.uci), evals: evals); store.saveCoach()
+    }
+
     private func clearHint() { hint = 0; hintMove = nil }
 
     /// Look at the position while you think, so your move is rated straight away.
     private func prepare() {
-        phase = .yours; clearHint()
+        phase = .yours; clearHint(); keep()
         let fen = pos.fen
         prep = Task { await Stockfish.shared.search(fen: fen, depth: 14, multiPV: 3, urgent: true) }
         let g = game, n = positions.count
@@ -287,6 +344,10 @@ struct CoachView: View {
     private func undo(_ n: Int) {
         guard moves.count >= n else { return }
         prep?.cancel()
+        // A mistake you take back still becomes a puzzle.
+        if let f = feedback, [.mistake, .blunder].contains(f.category), moves[moves.count - n].uci == f.uci {
+            store.addCoached(makeReport(id: "coach-slip-\(UUID().uuidString)", timeClass: "coach-slip", keyPly: moves.count - n), only: moves.count - n)
+        }
         positions.removeLast(n); moves.removeLast(n); evals.removeLast(n); lines.removeLast(n)
         feedback = nil; punish = nil
         if pos.whiteToMove == white { prepare() } else { Task { await reply() } }
@@ -320,16 +381,20 @@ struct CoachView: View {
             guard g == game else { return }
             record(r, at: i)
         }
+        let r = makeReport(id: "coach-\(UUID().uuidString)", timeClass: "coach")
+        store.addCoached(r)
+        report = r
+    }
+
+    private func makeReport(id: String, timeClass: String, keyPly: Int? = nil) -> GameReport {
         let reviews = moves.indices.map(rated), ev = evals.map { $0 ?? 0 }, sign = white ? 1 : -1
         let drops = reviews.indices.filter { reviews[$0].mine }.map { ($0, WinChance.of(sign * reviews[$0].before) - WinChance.of(sign * reviews[$0].after)) }
-        let r = GameReport(
-            id: "coach-\(UUID().uuidString)", playedWhite: white, myRating: suggestedElo, oppRating: elo, oppName: "Stockfish", result: result,
-            timeClass: "coach", ended: Date(), startFEN: positions[0].fen, moves: reviews,
+        return GameReport(
+            id: id, playedWhite: white, myRating: suggestedElo, oppRating: elo, oppName: "Stockfish", result: result,
+            timeClass: timeClass, ended: Date(), startFEN: positions[0].fen, moves: reviews,
             accuracy: Analyzer.accuracy(reviews, ev, mine: true, whiteFirst: true), oppAccuracy: Analyzer.accuracy(reviews, ev, mine: false, whiteFirst: true),
-            opening: positions.prefix(30).compactMap { OpeningNames.name($0) }.last, keyPly: drops.filter { $0.1 >= 8 }.max { $0.1 < $1.1 }?.0,
+            opening: positions.prefix(30).compactMap { OpeningNames.name($0) }.last, keyPly: keyPly ?? drops.filter { $0.1 >= 8 }.max { $0.1 < $1.1 }?.0,
             brilliantPly: reviews.indices.first { reviews[$0].mine && reviews[$0].category == .brilliant },
             lostFromBetter: result != "win" && ev.contains { sign * $0 >= 150 }, clockUsed: nil)
-        store.coached[r.id] = r
-        report = r
     }
 }
