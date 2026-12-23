@@ -121,30 +121,10 @@ enum Analyzer {
         var reviews: [MoveReview] = []
         var lastBook = -1
         for i in 0..<game.moves.count {
-            let p = game.positions[i], next = game.positions[i + 1], m = game.moves[i]
-            let w = p.whiteToMove, sign = w ? 1 : -1
-            let wb = WinChance.of(sign * evalW[i]), wa = WinChance.of(sign * evalW[i + 1])
-            let drop = wb - wa
-            let best = lines[i].first?.move ?? m.uci
-            let second = lines[i].count > 1 ? lines[i][1] : nil
-            let gap = second.map { WinChance.of(lines[i][0].score) - WinChance.of($0.score) } ?? 0
-            var cat: Category
-            if i < 30, i == lastBook + 1, OpeningNames.name(next) != nil { cat = .book; lastBook = i }
-            else if m.uci == best { cat = (second != nil && gap >= 20) ? .great : .best }
-            else if drop < 2 { cat = .excellent }
-            else if drop < 5 { cat = .good }
-            else if drop < 10 { cat = .inaccuracy }
-            else if drop < 15 { cat = .mistake }
-            else { cat = .blunder }
-            if cat != .book, drop < 2, isSacrifice(m, in: p, after: next),
-               (-250...600).contains(sign * evalW[i]), sign * evalW[i + 1] >= -80 { cat = .brilliant }
-            let bestMove = Move(uci: best)
-            reviews.append(MoveReview(
-                san: game.sans[i], uci: m.uci, mine: w == mineWhite, before: evalW[i], after: evalW[i + 1],
-                best: best, bestSan: bestMove.map { p.san($0) } ?? best,
-                bestLine: Array((lines[i].first?.pv ?? []).prefix(8)),
-                alt: second?.move, altClose: second != nil && gap < 3,
-                category: cat, clock: game.clocks[i], threat: nil))
+            let inBook = i < 30 && i == lastBook + 1 && OpeningNames.name(game.positions[i + 1]) != nil
+            if inBook { lastBook = i }
+            reviews.append(review(game.moves[i], in: game.positions[i], mine: game.positions[i].whiteToMove == mineWhite, inBook: inBook,
+                                  lines: lines[i], before: evalW[i], after: evalW[i + 1], clock: game.clocks[i]))
         }
 
         // 3. For your mistakes: what was the opponent threatening? (threat spotter puzzles)
@@ -159,24 +139,6 @@ enum Analyzer {
         progress(1)
 
         // 4. Accuracy, key moment, the rest.
-        func accuracy(mine: Bool) -> Double {
-            let idx = reviews.indices.filter { reviews[$0].mine == mine }
-            guard !idx.isEmpty else { return 0 }
-            let wins = evalW.map { WinChance.of($0) }
-            let window = max(2, min(8, game.moves.count / 10))
-            var weighted = 0.0, weights = 0.0, harmonic = 0.0
-            for i in idx {
-                let sign = game.positions[i].whiteToMove ? 1 : -1
-                let acc = WinChance.moveAccuracy(drop: WinChance.of(sign * evalW[i]) - WinChance.of(sign * evalW[i + 1]))
-                let lo = max(0, i - window / 2), hi = min(wins.count, lo + window)
-                let slice = wins[lo..<hi], mean = slice.reduce(0, +) / Double(slice.count)
-                let sd = sqrt(slice.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(slice.count))
-                let wt = max(0.5, min(12, sd))
-                weighted += acc * wt; weights += wt
-                harmonic += 1 / max(acc, 0.5)
-            }
-            return (weighted / weights + Double(idx.count) / harmonic) / 2
-        }
         let mySign = mineWhite ? 1 : -1
         let drops = reviews.indices.filter { reviews[$0].mine }.map { i -> (Int, Double) in
             (i, WinChance.of(mySign * reviews[i].before) - WinChance.of(mySign * reviews[i].after))
@@ -199,9 +161,55 @@ enum Analyzer {
         return GameReport(
             id: g.url, playedWhite: mineWhite, myRating: side.me.rating, oppRating: side.them.rating, oppName: side.them.username,
             result: result, timeClass: g.time_class, ended: g.ended, startFEN: game.positions[0].fen, moves: reviews,
-            accuracy: accuracy(mine: true), oppAccuracy: accuracy(mine: false), opening: opening, keyPly: key,
+            accuracy: accuracy(reviews, evalW, mine: true, whiteFirst: game.positions[0].whiteToMove), oppAccuracy: accuracy(reviews, evalW, mine: false, whiteFirst: game.positions[0].whiteToMove), opening: opening, keyPly: key,
             brilliantPly: reviews.indices.first { reviews[$0].mine && reviews[$0].category == .brilliant },
             lostFromBetter: result != "win" && evalW.contains { mySign * $0 >= 150 }, clockUsed: clockUsed)
+    }
+
+    /// Lichess's game accuracy: volatility-weighted and harmonic means, averaged. `evalW` has one entry per position.
+    static func accuracy(_ reviews: [MoveReview], _ evalW: [Int], mine: Bool, whiteFirst: Bool) -> Double {
+        let idx = reviews.indices.filter { reviews[$0].mine == mine }
+        guard !idx.isEmpty else { return 0 }
+        let wins = evalW.map { WinChance.of($0) }
+        let window = max(2, min(8, reviews.count / 10))
+        var weighted = 0.0, weights = 0.0, harmonic = 0.0
+        for i in idx {
+            let sign = (i % 2 == 0) == whiteFirst ? 1 : -1
+            let acc = WinChance.moveAccuracy(drop: WinChance.of(sign * evalW[i]) - WinChance.of(sign * evalW[i + 1]))
+            let lo = max(0, i - window / 2), hi = min(wins.count, lo + window)
+            let slice = wins[lo..<hi], mean = slice.reduce(0, +) / Double(slice.count)
+            let sd = sqrt(slice.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(slice.count))
+            let wt = max(0.5, min(12, sd))
+            weighted += acc * wt; weights += wt
+            harmonic += 1 / max(acc, 0.5)
+        }
+        return (weighted / weights + Double(idx.count) / harmonic) / 2
+    }
+
+    /// Rates one move from the engine's lines before it and the evals either side (White's view).
+    static func review(_ m: Move, in p: Position, mine: Bool, inBook: Bool, lines: [Stockfish.Line],
+                       before: Int, after: Int, clock: Double? = nil) -> MoveReview {
+        let sign = p.whiteToMove ? 1 : -1
+        let drop = WinChance.of(sign * before) - WinChance.of(sign * after)
+        let best = lines.first?.move ?? m.uci
+        let second = lines.count > 1 ? lines[1] : nil
+        let gap = second.map { WinChance.of(lines[0].score) - WinChance.of($0.score) } ?? 0
+        var cat: Category
+        if inBook { cat = .book }
+        else if m.uci == best { cat = (second != nil && gap >= 20) ? .great : .best }
+        else if drop < 2 { cat = .excellent }
+        else if drop < 5 { cat = .good }
+        else if drop < 10 { cat = .inaccuracy }
+        else if drop < 15 { cat = .mistake }
+        else { cat = .blunder }
+        if cat != .book, drop < 2, isSacrifice(m, in: p, after: p.played(m)),
+           (-250...600).contains(sign * before), sign * after >= -80 { cat = .brilliant }
+        return MoveReview(
+            san: p.san(m), uci: m.uci, mine: mine, before: before, after: after,
+            best: best, bestSan: Move(uci: best).map { p.san($0) } ?? best,
+            bestLine: Array((lines.first?.pv ?? []).prefix(8)),
+            alt: second?.move, altClose: second != nil && gap < 3,
+            category: cat, clock: clock, threat: nil)
     }
 
     /// Gives up at least two points: the moved piece (a minor or more) can be taken by

@@ -69,7 +69,7 @@ struct PlayOutView: View {
         guard !over, pos.whiteToMove != playWhite else { return }
         thinking = true
         let started = Date()
-        let r = await Stockfish.shared.search(fen: pos.fen, depth: 10, movetime: 400, elo: elo)
+        let r = await Stockfish.shared.search(fen: pos.fen, depth: 10, movetime: 400, elo: elo, urgent: true)
         let wait = 0.6 - Date().timeIntervalSince(started)
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
         if let u = r.best?.move, let m = Move(uci: u), pos.isLegal(m) || pos.isLegal(Move(from: m.from, to: m.to, promo: .queen)) {

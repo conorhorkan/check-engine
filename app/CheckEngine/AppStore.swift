@@ -7,6 +7,7 @@ final class AppStore: ObservableObject {
 
     @Published var games: [ChessCom.Game] = []          // oldest first, all speeds, ~12 months
     @Published var reports: [String: GameReport] = [:]  // by game URL
+    @Published var coached: [String: GameReport] = [:]  // finished games against Stockfish, this run only
     @Published var unread: Set<String> = []
     @Published var cards: [String: PuzzleCard] = [:]    // spaced-repetition state by puzzle id
     @Published var trainedOn: [String] = []             // yyyy-MM-dd days with a finished session
@@ -25,6 +26,7 @@ final class AppStore: ObservableObject {
 
     private var monthCache: [String: [ChessCom.Game]] = [:]
     private var queueRunning = false
+    private var tending = false
     private let dir: URL = {
         let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CheckEngine")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -69,6 +71,8 @@ final class AppStore: ObservableObject {
     private static func flatten(_ m: [String: [ChessCom.Game]]) -> [ChessCom.Game] {
         m.values.flatMap { $0 }.filter { $0.rules == "chess" }.sorted { $0.end_time < $1.end_time }
     }
+
+    func report(_ id: String) -> GameReport? { reports[id] ?? coached[id] }
 
     // MARK: games
 
@@ -121,7 +125,7 @@ final class AppStore: ObservableObject {
         guard !queueRunning else { return }
         queueRunning = true
         Task {
-            defer { queueRunning = false; analysing = nil }
+            defer { queueRunning = false; analysing = nil; tend() }
             var todo = wanted.filter { reports[$0.url] == nil }
             var done = 0
             while let g = todo.first {
@@ -132,22 +136,40 @@ final class AppStore: ObservableObject {
                     reports[g.url] = r
                     if g.ended > Date().addingTimeInterval(-3 * 86400) { unread.insert(g.url) }
                     addPuzzles(from: r)
+                    await preparePuzzles(game: r.id)
                     Notifications.goalCheck(r)
                     save()
                 }
                 todo.removeFirst(); done += 1
                 todo = wanted.filter { reports[$0.url] == nil }   // new games may have arrived
             }
+        }
+    }
+
+    /// Slower work once the games are reviewed: puzzle solutions, then the openings book.
+    /// Runs apart from the review queue, so a new game never waits for it.
+    private func tend() {
+        guard !tending, !username.isEmpty else { return }
+        tending = true
+        Task {
+            defer { tending = false }
+            await preparePuzzles(limit: 40)   // enough for several sessions; the rest wait for the book
             if book == nil || (book?.version ?? 1) < OpeningBook.currentVersion || (book?.built ?? .distantPast) < Date().addingTimeInterval(-3 * 86400) { await buildBook() }
             else if (book?.extendedTo ?? 0) < OpeningBuilder.maxExtra { await deepenBook() }
+            await preparePuzzles()
         }
     }
 
     func buildBook() async {
+        guard bookProgress == nil else { return }
         bookProgress = 0; deepening = false
-        let b = await OpeningBuilder.build(username: username, games: games(speeds: openingSpeeds)) { p in
+        let user = username, old = book
+        var b = await OpeningBuilder.build(username: username, games: games(speeds: openingSpeeds)) { p in
             Task { @MainActor in self.bookProgress = p }
         }
+        guard username == user else { bookProgress = nil; return }
+        // Keep the lines already followed past your games, so a rebuild never makes the book shallower.
+        if let old, old.username == user { for (k, n) in old.nodes where n.fromMasters && (n.engine != true || old.version == b.version) && b.nodes[k] == nil { b.nodes[k] = n } }
         book = b; bookProgress = nil; save()
         await deepenBook()
     }
@@ -159,7 +181,7 @@ final class AppStore: ObservableObject {
         let user = username
         let d = await OpeningBuilder.extend(b, progress: { p in Task { @MainActor in self.bookProgress = p } },
                                             partial: { p in Task { @MainActor in if self.username == user, self.deepening { self.book = p; self.save() } } })
-        guard username == user else { return }
+        guard username == user else { bookProgress = nil; deepening = false; return }
         book = d; bookProgress = nil; deepening = false; save()
     }
 
@@ -177,8 +199,23 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Works out each puzzle's full solution with Stockfish (a few seconds each), soonest due first.
+    func preparePuzzles(game: String? = nil, limit: Int = .max) async {
+        let user = username
+        let todo = cards.values.filter { $0.kind == .move && ($0.line?.version ?? 0) < PuzzleLine.currentVersion && (game == nil || $0.game == game) }
+            .sorted { $0.due < $1.due }.map(\.id)
+        let batch = todo.prefix(limit)
+        for (i, id) in batch.enumerated() {
+            guard username == user, let c = cards[id], let r = reports[c.game], c.ply < r.moves.count else { continue }
+            let line = await PuzzleMaker.make(r, ply: c.ply)
+            guard username == user else { return }
+            cards[id]?.line = line
+            if i % 5 == 4 || i == batch.count - 1 { save() }
+        }
+    }
+
     var duePuzzles: [PuzzleCard] {
-        cards.values.filter { $0.kind == .move && $0.due <= Date() && reports[$0.game] != nil }.sorted { $0.due < $1.due }
+        cards.values.filter { $0.kind == .move && $0.line?.skip != true && $0.due <= Date() && reports[$0.game] != nil }.sorted { $0.due < $1.due }
     }
     var dueThreats: [PuzzleCard] {
         cards.values.filter { $0.kind == .threat && $0.due <= Date() && reports[$0.game] != nil }.sorted { $0.due < $1.due }
@@ -217,6 +254,7 @@ struct PuzzleCard: Codable, Identifiable {
     var due = Date()
     var solves = 0
     var misses = 0
+    var line: PuzzleLine? = nil   // the checked solution, once Stockfish has worked it out
 
     static let gaps: [Double] = [1, 3, 7, 16, 35]
     mutating func grade(solved: Bool) {

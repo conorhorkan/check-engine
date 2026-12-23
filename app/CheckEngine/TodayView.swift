@@ -19,6 +19,7 @@ struct TodayView: View {
                 FlapRow(label: "RATING", value: model.phase == .ready ? model.rating.map(String.init) ?? "–" : "", delay: 0.98, highlight: true)
                 days
                 sessionCard
+                coachCard
                 recentGames
             }
             .padding(.horizontal, 16)
@@ -87,6 +88,22 @@ struct TodayView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var coachCard: some View {
+        NavigationLink(value: Route.coach) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Play Stockfish").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    Text("Every move rated, with better ones shown").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var recentGames: some View {

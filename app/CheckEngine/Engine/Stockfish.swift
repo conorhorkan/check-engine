@@ -4,9 +4,10 @@ import Foundation
 actor AsyncLock {
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
-    func lock() async {
+    /// `urgent` goes to the front: someone is waiting at the board while background work queues.
+    func lock(urgent: Bool = false) async {
         if !busy { busy = true; return }
-        await withCheckedContinuation { waiters.append($0) }
+        await withCheckedContinuation { if urgent { waiters.insert($0, at: 0) } else { waiters.append($0) } }
     }
     func unlock() {
         if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
@@ -64,9 +65,9 @@ final class Stockfish: @unchecked Sendable {
     }
 
     /// Search a position. `elo` limits strength (for playing against it); nil = full strength.
-    func search(fen: String, depth: Int? = nil, movetime: Int? = nil, multiPV: Int = 1, elo: Int? = nil) async -> Result {
+    func search(fen: String, depth: Int? = nil, movetime: Int? = nil, multiPV: Int = 1, elo: Int? = nil, urgent: Bool = false) async -> Result {
         start()
-        await lock.lock()
+        await lock.lock(urgent: urgent)
         defer { Task { await lock.unlock() } }
         let began = Date()
         return await withCheckedContinuation { done in
@@ -109,7 +110,7 @@ final class Stockfish: @unchecked Sendable {
                 }
                 StockfishEngine.shared.send("position fen \(fen)")
                 if let movetime { StockfishEngine.shared.send("go movetime \(movetime)\(depthLimit.map { " depth \($0)" } ?? "")") }
-                else { StockfishEngine.shared.send("go depth \(depthLimit ?? 12)") }
+                else { StockfishEngine.shared.send("go depth \(depthLimit ?? 12) movetime 6000") }   // a rare position can take minutes to reach its depth
             }
         }
     }

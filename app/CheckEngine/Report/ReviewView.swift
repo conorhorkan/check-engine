@@ -9,7 +9,7 @@ struct ReviewView: View {
     @State private var showBest = true
 
     var body: some View {
-        if let r = store.reports[id] {
+        if let r = store.report(id) {
             let pos = r.position(before: ply)
             let last = ply > 0 ? r.moves[ply - 1] : nil
             let evalW = ply > 0 ? r.moves[ply - 1].after : (r.moves.first?.before ?? 0)

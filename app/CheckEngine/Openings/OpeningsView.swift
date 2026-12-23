@@ -121,7 +121,7 @@ struct OpeningsView: View {
                         Button { if let m = Move(uci: c.uci) { replyTask?.cancel(); line.append(m) } } label: {
                             VStack(spacing: 2) {
                                 Text(c.san).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                                Text(c.mine > 0 ? "you met \(c.mine)×" : c.masters.map { "\(Int($0.rounded()))% of masters" } ?? "").font(.system(size: 10.5)).foregroundStyle(Theme.dim)
+                                Text(c.mine > 0 ? "you met \(c.mine)×" : c.masters.map { "\(Int($0.rounded()))% of masters" } ?? "Stockfish").font(.system(size: 10.5)).foregroundStyle(Theme.dim)
                             }
                             .frame(maxWidth: .infinity).padding(.vertical, 7).background(Theme.card2, in: RoundedRectangle(cornerRadius: 10))
                         }
@@ -151,7 +151,7 @@ struct OpeningsView: View {
             parts.append("Your usual move: \(b.mine) games, you score \(Int((b.myScore ?? 0).rounded()))%.")
         }
         if let m = b.masters { parts.append("Masters play it \(Int(m.rounded()))% of the time\(n.fromMasters ? " (past your own games)" : "").") }
-        else { parts.append("Stockfish's choice here.") }
+        else { parts.append(n.engine == true ? "Past the master games: Stockfish's choice." : "Stockfish's choice here.") }
         return parts.joined(separator: " ")
     }
 
@@ -242,12 +242,12 @@ struct OpeningsView: View {
                 Button(showAll ? "Show fewer" : "Show all (\(hidden) more)") { withAnimation(.snappy) { showAll.toggle() } }
                     .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Theme.amber)
             }
-            Text("The book move is the best-scoring move masters play (Lichess masters database), checked by Stockfish. Your own move is kept when it's sound. Built \(b.built.formatted(.relative(presentation: .named))).")
+            Text("The book move is the best-scoring move masters play (Lichess masters database), checked by Stockfish; where master games run out, it's Stockfish's own line. Your own move is kept when it's sound. Built \(b.built.formatted(.relative(presentation: .named))).")
                 .font(.system(size: 11.5)).foregroundStyle(Theme.dim)
             if store.deepening, let p = store.bookProgress {
                 HStack(spacing: 8) {
                     ProgressView(value: p).tint(Theme.green).frame(width: 80)
-                    Text("Adding master lines past your games…").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                    Text("Adding deeper lines…").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
                 }
             }
             Button("Rebuild book") { Task { await store.buildBook() } }.font(.system(size: 13, weight: .semibold)).disabled(store.bookProgress != nil)
@@ -279,7 +279,7 @@ struct OpeningsView: View {
     @ViewBuilder private var building: some View {
         Card {
             Text("Building your book").font(Theme.title(22))
-            Text("Check Engine walks your games, then follows master theory to move 12, checking each move with Stockfish. It starts once your recent games are reviewed.")
+            Text("Check Engine walks your games, then follows each opening to move 15 with master games and Stockfish. It starts once your recent games are reviewed.")
                 .font(.system(size: 14)).foregroundStyle(Theme.muted)
             if let p = store.bookProgress { ProgressView(value: p).tint(Theme.green) }
             else if let a = store.analysing { AnalysisProgress(done: a.done, total: a.total, current: a.current) }

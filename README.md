@@ -3,8 +3,9 @@
 A chess trainer for iPhone that learns from your own Chess.com games.
 
 - **Post-game reports.** Finish a game and get a notification; open it for accuracy, move categories (brilliant to blunder), and the moment the game turned. From that moment you can play the rest out against Stockfish set to your opponent's rating.
-- **Practice from your mistakes.** Missed tactics and opening slips become puzzles.
-- **An openings book built for you.** It keeps the openings you already play when they're sound and swaps in master moves where they aren't.
+- **Practice from your mistakes.** Missed tactics become puzzles, up to five moves deep, with every step checked by Stockfish.
+- **An openings book built for you.** It keeps the openings you already play when they're sound and swaps in master moves where they aren't. Main lines run to move 15.
+- **Coached games.** Play Stockfish at any strength. Each move is rated as you play it, with better ones shown and the option to take mistakes back.
 - **Goals that move with you.** Targets for rating, blunders per game and clock use, per speed.
 
 Status: designed and prototyped; the SwiftUI app is being built. Testing with friends via TestFlight next.

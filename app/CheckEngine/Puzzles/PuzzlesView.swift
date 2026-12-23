@@ -6,7 +6,11 @@ struct Puzzle {
     let report: GameReport
     var move: MoveReview { report.moves[card.ply] }
     var position: Position { report.position(before: card.ply) }
-    var answers: [String] { [move.best] + (move.altClose && move.alt != nil ? [move.alt!] : []) }
+    /// The checked solution, or the single move from the game review until that is ready.
+    var line: PuzzleLine {
+        if let l = card.line, !l.skip { return l }
+        return PuzzleLine(moves: [move.best], accept: [[move.best] + (move.altClose && move.alt != nil ? [move.alt!] : [])])
+    }
     var context: String {
         "\(report.result == "win" ? "Won" : report.result == "draw" ? "Drew" : "Lost") vs \(report.oppRating) · \(report.ended.formatted(.dateTime.month(.abbreviated).day())) · \(report.moveNumber(card.ply)) you played \(move.san)"
     }
@@ -28,7 +32,11 @@ struct PuzzlesView: View {
     @State private var started = false
     @State private var sessionDone = false
 
-    enum Phase { case solving, wrong, solved, revealed }
+    @State private var step = 0              // which of your moves you're on
+    @State private var otherAnswer = false   // solved with a different, equally good move
+    @State private var triedGameMove = false
+
+    enum Phase { case solving, wrong, replying, solved, revealed }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -71,10 +79,15 @@ struct PuzzlesView: View {
 
     private func startSession() {
         sessionDone = false
-        var ids = store.duePuzzles.prefix(10).map(\.id)
+        // Ones you've missed first, then the longest. Skip any whose solution isn't checked yet, if there are enough.
+        func order(_ c: [PuzzleCard]) -> [PuzzleCard] {
+            c.sorted { ($0.misses > 0 ? 1 : 0, $0.line?.length ?? 0, $1.due) > ($1.misses > 0 ? 1 : 0, $1.line?.length ?? 0, $0.due) }
+        }
+        let due = store.duePuzzles, ready = due.filter { $0.line != nil }
+        var ids = order(ready.count >= 6 ? ready : due).prefix(10).map(\.id)
         if ids.count < 6 {
             // Top up with the puzzles you've found hardest, even if not due yet.
-            let extra = store.cards.values.filter { $0.kind == .move && !ids.contains($0.id) && store.reports[$0.game] != nil }
+            let extra = store.cards.values.filter { $0.kind == .move && $0.line?.skip != true && !ids.contains($0.id) && store.reports[$0.game] != nil }
                 .sorted { ($0.box, $0.due) < ($1.box, $1.due) }.prefix(6 - ids.count).map(\.id)
             ids += extra
         }
@@ -83,7 +96,7 @@ struct PuzzlesView: View {
     }
 
     private func next() {
-        arrows = []; misses = 0; state = .solving; last = nil; hintSquare = nil
+        arrows = []; misses = 0; state = .solving; last = nil; hintSquare = nil; step = 0; otherAnswer = false; triedGameMove = false
         guard let id = queue.first, let c = store.cards[id], let r = store.reports[c.game] else {
             if current != nil { sessionDone = true; store.markTrained() }
             current = nil; return
@@ -95,50 +108,116 @@ struct PuzzlesView: View {
     }
 
     private func answer(_ m: Move) {
-        guard let p = current else { return }
-        if p.answers.contains(m.uci) || p.answers.contains(Move(from: m.from, to: m.to, promo: .queen).uci) && p.position[m.from]?.kind == .pawn {
-            board = board.played(m); last = m; arrows = []
-            if state == .solving && misses == 0 { solvedToday += 1 }
-            store.grade(p.card.id, solved: misses == 0)
-            state = .solved
-            // Show their best reply, so you see why it works.
-            if p.move.bestLine.count > 1, let reply = Move(uci: p.move.bestLine[1]) {
-                Task {
-                    try? await Task.sleep(for: .milliseconds(650))
-                    if state == .solved, current?.card.id == p.card.id, board.isLegal(reply) { board = board.played(reply); last = reply }
-                }
-            }
-        } else {
+        guard let p = current, state == .solving || state == .wrong else { return }
+        let l = p.line
+        guard step < l.length else { return }
+        let want = l.accept[step]
+        let queen = Move(from: m.from, to: m.to, promo: .queen)
+        let mv = !board.isLegal(m) && board.isLegal(queen) ? queen : m
+        guard board.isLegal(mv) else { return }
+        let after = board.played(mv)
+        guard want.contains(mv.uci) || after.isCheckmate else {
             misses += 1; state = .wrong
-            if misses >= 2 { hintSquare = Move(uci: p.move.best)?.from }
+            triedGameMove = step == 0 && mv.uci == p.move.uci
+            if misses >= 2 { hintSquare = Move(uci: l.moves[step * 2])?.from }
+            return   // the board slides the piece back
         }
+        let onLine = mv.uci == l.moves[step * 2]
+        board = after; last = mv; arrows = []; hintSquare = nil; triedGameMove = false
+        if onLine, step + 1 < l.length, let reply = Move(uci: l.moves[step * 2 + 1]) {
+            state = .replying
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard state == .replying, current?.card.id == p.card.id else { return }
+                board = board.played(reply); last = reply; step += 1; state = .solving
+            }
+            return
+        }
+        otherAnswer = !onLine
+        if misses == 0 { solvedToday += 1 }
+        store.grade(p.card.id, solved: misses == 0)
+        state = .solved
+    }
+
+    /// "Show me": plays out the rest of the solution on the board.
+    private func reveal(_ p: Puzzle) {
+        store.grade(p.card.id, solved: false); state = .revealed; hintSquare = nil
+        let rest = p.line.moves.dropFirst(step * 2)
+        Task {
+            for (i, u) in rest.enumerated() {
+                guard state == .revealed, current?.card.id == p.card.id, let m = Move(uci: u), board.isLegal(m) else { return }
+                if i % 2 == 0 { arrows = [BoardArrow(from: m.from, to: m.to)]; try? await Task.sleep(for: .milliseconds(700)) }
+                guard state == .revealed, current?.card.id == p.card.id else { return }
+                board = board.played(m); last = m; arrows = []
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+        }
+    }
+
+    private func solution(_ p: Puzzle) -> String {
+        var q = p.position
+        var out: [String] = []
+        for (i, u) in p.line.moves.enumerated() {
+            guard let m = Move(uci: u) else { break }
+            let n = p.report.moveNumber(p.card.ply + i)
+            out.append(i == 0 || q.whiteToMove ? "\(n) \(q.san(m))" : q.san(m))
+            q = q.played(m)
+        }
+        return out.joined(separator: " ")
+    }
+
+    /// What the game move allowed, in winning chances.
+    private func cost(_ p: Puzzle) -> String {
+        let sign = p.report.playedWhite ? 1 : -1
+        let a = Int(WinChance.of(sign * p.move.before).rounded()), b = Int(WinChance.of(sign * p.move.after).rounded())
+        let next = p.card.ply + 1 < p.report.moves.count ? p.report.moves[p.card.ply + 1].bestSan : nil
+        return "In the game you played \(p.move.san)\(next.map { ", which allows \($0)" } ?? ""). Your winning chances went from \(a)% to \(b)%."
     }
     @State private var hintSquare: Square?
 
     @ViewBuilder private func feedback(_ p: Puzzle) -> some View {
         switch state {
-        case .solving:
-            Text("Find the best move for \(p.report.playedWhite ? "White" : "Black").").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        case .solving, .replying:
+            VStack(alignment: .leading, spacing: 6) {
+                Text(step == 0 && state == .solving ? "Find the best move for \(p.report.playedWhite ? "White" : "Black")." : state == .replying ? "Right. They answer…" : "Good. Now what?")
+                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(step == 0 && state == .solving ? .white : Theme.green)
+                progress(p)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .wrong:
             VStack(alignment: .leading, spacing: 3) {
-                Text("Not that one. Try again.").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.red)
-                if misses >= 2, let h = hintSquare, let pc = p.position[h] {
+                Text(triedGameMove ? "That's what you played in the game." : "Not that one. Try again.").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.red)
+                if triedGameMove, p.card.ply + 1 < p.report.moves.count {
+                    Text("It allows \(p.report.moves[p.card.ply + 1].bestSan). Look for something better.").font(.system(size: 14)).foregroundStyle(Theme.muted)
+                }
+                if misses >= 2, let h = hintSquare, let pc = board[h] {
                     Text("Hint: move your \(String(describing: pc.kind)) on \(h.name).").font(.system(size: 14)).foregroundStyle(Theme.amber)
                 }
+                progress(p)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-        case .solved:
-            VStack(alignment: .leading, spacing: 3) {
-                Text(misses == 0 ? "Correct: \(p.move.bestSan)" : "That's it: \(p.move.bestSan). It'll come back tomorrow.")
-                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.green)
-                Text("In the game, \(p.move.san) cost about \(abs(p.move.before - p.move.after) / 100) pawn\(abs(p.move.before - p.move.after) >= 200 ? "s" : "") of advantage.")
-                    .font(.system(size: 13)).foregroundStyle(Theme.muted)
+        case .solved, .revealed:
+            VStack(alignment: .leading, spacing: 4) {
+                if !p.line.theme.isEmpty { SectionLabel(text: p.line.theme.uppercased()) }
+                Text(state == .revealed ? "It'll come back tomorrow." : otherAnswer ? "Also good. The main line:" : misses == 0 ? "Solved." : "Got there. It'll come back tomorrow.")
+                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(state == .revealed ? Theme.amber : Theme.green)
+                Text(solution(p)).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+                Text(cost(p)).font(.system(size: 13)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-        case .revealed:
-            Text("The move was \(p.move.bestSan). It'll come back tomorrow.").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.amber)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// One bar per move you have to find.
+    @ViewBuilder private func progress(_ p: Puzzle) -> some View {
+        if p.line.length > 1 {
+            HStack(spacing: 5) {
+                ForEach(0..<p.line.length, id: \.self) { i in
+                    Capsule().fill(i < step || (i == step && state == .replying) ? Theme.green : i == step ? Theme.amber : Theme.card2).frame(width: 26, height: 5)
+                }
+                Text("Move \(step + 1) of \(p.line.length)").font(.system(size: 12.5)).foregroundStyle(Theme.dim).padding(.leading, 4)
+            }
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -151,11 +230,7 @@ struct PuzzlesView: View {
             }
         default:
             HStack(spacing: 8) {
-                Button("Show me") {
-                    if let b = Move(uci: p.move.best) { arrows = [BoardArrow(from: b.from, to: b.to)] }
-                    store.grade(p.card.id, solved: false); state = .revealed
-                }
-                .buttonStyle(SecondaryStyle())
+                Button("Show me") { reveal(p) }.buttonStyle(SecondaryStyle())
                 Button("Skip") { queue.append(p.card.id); next() }.buttonStyle(SecondaryStyle())
             }
         }

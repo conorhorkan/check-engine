@@ -75,14 +75,14 @@ enum Backend {
     struct BookInfo { let total: Int; let moves: [MasterMove] }
 
     /// Lichess masters statistics for positions (cached on the backend). Missing ones come back later.
-    static func book(_ epds: [String]) async -> [String: BookInfo] {
+    static func book(_ epds: [String], maxRounds: Int = 80) async -> [String: BookInfo] {
         guard secret != nil else { return [:] }
         var out: [String: BookInfo] = [:]
         // The backend fetches a few uncached positions per call and returns the rest as pending, so keep asking
         // (in the order given: most important first) until everything is in or it stops making progress.
         var todo = epds
         var rounds = 0
-        while !todo.isEmpty && rounds < 80 {
+        while !todo.isEmpty && rounds < maxRounds {
             rounds += 1
             let chunk = Array(todo.prefix(60))
             guard let r = try? await call("book", ["positions": chunk]), let pos = r["positions"] as? [String: Any] else { break }

@@ -18,9 +18,11 @@ struct OpeningBook: Codable {
         let games: Int
         var cands: [Cand]
         var line: [String]? = nil   // uci moves from the start
+        var engine: Bool? = nil     // no master games here: Stockfish's line
+        var unchecked: Bool? = nil  // Stockfish's line for now: master data hasn't arrived yet
         var bookMove: Cand? { cands.first { $0.book } }
         var fromMasters: Bool { games == 0 }   // past your own games: master theory only
-        var likelyReply: Cand? { cands.max { ($0.mine, $0.masters ?? 0) < ($1.mine, $1.masters ?? 0) } }
+        var likelyReply: Cand? { cands.max { ($0.mine, $0.masters ?? 0, $0.eval ?? -99999) < ($1.mine, $1.masters ?? 0, $1.eval ?? -99999) } }
     }
     struct Fix: Codable, Identifiable, Hashable {
         var id: String { epd }
@@ -46,7 +48,7 @@ struct OpeningBook: Codable {
         var score: Double { games == 0 ? 0 : (Double(won) + Double(drawn) / 2) / Double(games) * 100 }
     }
 
-    static let currentVersion = 4
+    static let currentVersion = 6
 
     let username: String
     let built: Date
@@ -65,8 +67,9 @@ struct OpeningBook: Codable {
     func deviation(in r: GameReport) -> (ply: Int, played: String, book: String, epd: String)? {
         var p = Position(fen: r.startFEN) ?? .start
         for (i, m) in r.moves.prefix(24).enumerated() {
-            guard let n = node(r.playedWhite, p.epd) else { return nil }
-            if m.mine, let b = n.bookMove, b.uci != m.uci, !n.cands.contains(where: { $0.uci == m.uci && $0.book }) {
+            guard let n = node(r.playedWhite, p.epd), n.engine != true else { return nil }   // past theory: nothing to deviate from
+            let near = n.cands.first { $0.uci == m.uci }?.eval.map { (n.bookMove?.eval ?? $0) - $0 < 35 } ?? false   // about as good
+            if m.mine, let b = n.bookMove, b.uci != m.uci, !near {
                 return (i, m.san, b.san, p.epd)
             }
             guard let mv = Move(uci: m.uci) else { return nil }
@@ -80,8 +83,9 @@ enum OpeningBuilder {
     static let maxPly = 16
     static let minVisits = 3
     static let maxNodes = 70
-    static let bookPly = 24          // lines run to move 12
-    static let maxExtra = 600        // extra positions added from master theory
+    static let mainPly = 30          // each opening's main line runs to move 15
+    static let bookPly = 24          // side lines run to move 12
+    static let maxExtra = 900        // positions added from master theory
     static let minMasterGames = 40   // stop a line when masters rarely reach it
 
     private struct Visit { var count = 0; var points = 0.0; var moves: [String: (count: Int, points: Double, san: String)] = [:]; var line: [String] = []; var sanLine: [String] = []; var myTurn = false }
@@ -195,15 +199,44 @@ enum OpeningBuilder {
                            mastersCovered: masters.count)
     }
 
-    /// Follow your book past your own games with master theory, most-travelled lines first, until move 12
-    /// or until masters rarely reach the position. Saves partial results as it goes (master data is slow to fetch).
+    /// Follow your book past your own games. First every opening's main line to move 15 (master theory, then
+    /// Stockfish where master games run out), then the common side replies to move 12.
+    /// Saves partial results as it goes: master data is slow to fetch.
     static func extend(_ book: OpeningBook, progress: @escaping (Double) -> Void, partial: @escaping (OpeningBook) -> Void) async -> OpeningBook {
         var nodes = book.nodes
+        func snapshot(_ n: [String: OpeningBook.Node]) -> OpeningBook { var b = book; b.nodes = n; return b }
+
+        // Your own positions that never got a book move: give them one, or the line stops there.
+        for (k, n) in nodes where n.myTurn && n.bookMove == nil {
+            if let fixed = await scored(n) { nodes[k] = fixed }
+        }
+
+        await walkMainLines(book.openings, &nodes) { progress(0.4 * $0); partial(snapshot($1)) }
+        // Swap the stand-ins for master moves as the data arrives, from the first moves down: a new move changes the rest of the line.
+        while true {
+            let waiting = uncheckedOnMainLines(book.openings, nodes)
+            if waiting.isEmpty { break }
+            let batch = Array(waiting.prefix(12))
+            let info = await Backend.book(batch.map(\.epd), maxRounds: 40)
+            if info.isEmpty { return snapshot(nodes) }   // offline or refused: carry on next time
+            var changed = false
+            for n in batch {
+                guard let mi = info[n.epd] else { continue }
+                let k = OpeningBook.key(n.white, n.epd)
+                if mi.total >= minMasterGames, let pos = Position(fen: n.epd + " 0 1"),
+                   let t = await theoryNode(mi, pos, white: n.white, line: n.line ?? []) { nodes[k] = t; changed = true }
+                else { nodes[k]?.unchecked = nil }
+            }
+            if changed { await walkMainLines(book.openings, &nodes) { _, _ in } }
+            progress(0.4 + 0.3 / (1 + Double(waiting.count) / 40))
+            partial(snapshot(nodes))
+        }
+
         // 3. Go past your games: follow the book move and the main replies masters play, until move 12
         //    or until masters rarely reach the position.
         //    Most-travelled lines go first, so your main lines reach move 12 before side branches get filled.
         func next(_ k: String, weight: Double) -> [(key: String, line: [String], weight: Double)] {
-            guard let n = nodes[k], let l = n.line, l.count + 1 < bookPly, let pos = Position(fen: n.epd + " 0 1") else { return [] }
+            guard let n = nodes[k], n.engine != true, let l = n.line, l.count + 1 < bookPly, let pos = Position(fen: n.epd + " 0 1") else { return [] }
             var picks: [(OpeningBook.Cand, Double)] = []
             if n.myTurn { if let b = n.bookMove { picks = [(b, 1)] } }
             else {
@@ -224,50 +257,134 @@ enum OpeningBuilder {
             for i in items where queued.insert(i.key).inserted { queue.append(i) }
         }
         for (k, n) in nodes { push(next(k, weight: Double(n.games))) }
-        var extra = nodes.values.filter(\.fromMasters).count   // resumes where an earlier pass stopped
+        var extra = nodes.values.filter { $0.fromMasters && $0.engine != true }.count   // resumes where an earlier pass stopped
         while !queue.isEmpty && extra < maxExtra {
             queue.sort { $0.weight > $1.weight }
             let batch = Array(queue.prefix(min(12, maxExtra - extra))); queue.removeFirst(batch.count)
             let info = await Backend.book(batch.map { String($0.key.dropFirst(2)) })
+            if info.isEmpty { return snapshot(nodes) }   // offline or refused: carry on next time
             for item in batch {
-                let k = item.key
-                let white = k.hasPrefix("w ")
-                let epd = String(k.dropFirst(2))
-                guard let mi = info[epd], mi.total >= minMasterGames, let pos = Position(fen: epd + " 0 1") else { continue }
-                let myTurn = pos.whiteToMove == white
-                var cands: [String: OpeningBook.Cand] = [:]
-                for mm in mi.moves {
-                    guard let mv = pos.move(san: mm.san) else { continue }
-                    let share = Double(mm.games) / Double(mi.total) * 100
-                    guard share >= 1 else { continue }
-                    cands[mv.uci] = .init(uci: mv.uci, san: pos.san(mv), mine: 0, masters: share)
-                }
-                guard !cands.isEmpty else { continue }
-                if myTurn {
-                    let r = await Stockfish.shared.search(fen: pos.fen, depth: 14, multiPV: 3)
-                    for line in r.lines { if var c = cands[line.move] { c.eval = line.score; cands[line.move] = c } }
-                    if !cands.values.contains(where: { $0.eval != nil && ($0.masters ?? 0) >= 5 }) {
-                        for c in cands.values.sorted(by: { ($0.masters ?? 0) > ($1.masters ?? 0) }).prefix(2) {
-                            guard let mv = Move(uci: c.uci) else { continue }
-                            let r2 = await Stockfish.shared.search(fen: pos.played(mv).fen, depth: 12)
-                            cands[c.uci]?.eval = -(r2.best?.score ?? 0)
-                        }
-                    }
-                    let pool = cands.values.filter { $0.eval != nil && ($0.masters ?? 0) >= 5 }
-                    guard let best = pool.max(by: { $0.eval! < $1.eval! }) else { continue }
-                    cands[best.uci]?.book = true
-                }
-                nodes[k] = .init(epd: epd, white: white, myTurn: myTurn, games: 0,
-                                 cands: cands.values.sorted { ($0.book ? 1 : 0, $0.masters ?? 0) > ($1.book ? 1 : 0, $1.masters ?? 0) },
-                                 line: item.line)
+                let epd = String(item.key.dropFirst(2))
+                guard let mi = info[epd], mi.total >= minMasterGames, let pos = Position(fen: epd + " 0 1"),
+                      let n = await theoryNode(mi, pos, white: item.key.hasPrefix("w "), line: item.line) else { continue }
+                nodes[item.key] = n
                 extra += 1
-                progress(Double(extra) / Double(maxExtra))
-                if extra % 20 == 0 { var b = book; b.nodes = nodes; partial(b) }
-                push(next(k, weight: item.weight))
+                progress(0.7 + 0.3 * min(1, Double(extra) / Double(maxExtra)))
+                if extra % 20 == 0 { partial(snapshot(nodes)) }
+                push(next(item.key, weight: item.weight))
             }
         }
 
-        var b = book; b.nodes = nodes; b.extended = true; b.extendedTo = maxExtra; b.mastersCovered = book.mastersCovered + extra
+        var b = snapshot(nodes); b.extended = true; b.extendedTo = maxExtra; b.mastersCovered = max(book.mastersCovered, extra)
         return b
+    }
+
+    /// Carries every opening's main line on to move 15, one move at a time across all of them.
+    private static func walkMainLines(_ openings: [OpeningBook.Opening], _ nodes: inout [String: OpeningBook.Node],
+                                      step: (Double, [String: OpeningBook.Node]) -> Void) async {
+        struct Walk { let white: Bool; var line: [String]; var pos: Position; var theory = true }
+        var walks = openings.map { o in
+            Walk(white: o.white, line: o.line, pos: o.line.compactMap { Move(uci: $0) }.reduce(Position.start) { $0.played($1) })
+        }
+        let started = walks.count
+        while !walks.isEmpty {
+            for i in walks.indices {   // step along what the book already has
+                while walks[i].line.count < mainPly, let n = nodes[OpeningBook.key(walks[i].white, walks[i].pos.epd)],
+                      let c = n.myTurn ? n.bookMove : n.likelyReply, let m = Move(uci: c.uci), walks[i].pos.isLegal(m) {
+                    if n.engine == true && n.unchecked != true { walks[i].theory = false }
+                    walks[i].line.append(c.uci); walks[i].pos = walks[i].pos.played(m)
+                }
+            }
+            walks.removeAll { w in
+                w.line.count >= mainPly || w.pos.legalMoves().isEmpty || nodes[OpeningBook.key(w.white, w.pos.epd)] != nil
+            }
+            var seen = Set<String>()
+            walks = walks.filter { seen.insert(OpeningBook.key($0.white, $0.pos.epd)).inserted }   // lines that met
+            if walks.isEmpty { break }
+            let info = await Backend.book(walks.filter(\.theory).map(\.pos.epd), maxRounds: 1)   // whatever is ready now
+            for w in walks {
+                let k = OpeningBook.key(w.white, w.pos.epd), mi = info[w.pos.epd]
+                if let mi, mi.total >= minMasterGames, let n = await theoryNode(mi, w.pos, white: w.white, line: w.line) { nodes[k] = n }
+                else if var n = await engineNode(w.pos, white: w.white, line: w.line) {
+                    if w.theory && mi == nil { n.unchecked = true }
+                    nodes[k] = n
+                }
+            }
+            let reached = walks.map(\.line.count).reduce(0, +) + (started - walks.count) * mainPly
+            step(Double(reached) / Double(max(1, started * mainPly)), nodes)
+        }
+    }
+
+    /// Positions on the main lines still waiting for master data, first moves first.
+    private static func uncheckedOnMainLines(_ openings: [OpeningBook.Opening], _ nodes: [String: OpeningBook.Node]) -> [OpeningBook.Node] {
+        var out: [String: OpeningBook.Node] = [:]
+        for o in openings {
+            var pos = o.line.compactMap { Move(uci: $0) }.reduce(Position.start) { $0.played($1) }, ply = o.line.count
+            while ply < mainPly, let n = nodes[OpeningBook.key(o.white, pos.epd)],
+                  let c = n.myTurn ? n.bookMove : n.likelyReply, let m = Move(uci: c.uci), pos.isLegal(m) {
+                if n.unchecked == true { out[OpeningBook.key(o.white, n.epd)] = n }
+                pos = pos.played(m); ply += 1
+            }
+        }
+        return out.values.sorted { ($0.line?.count ?? 0, $0.epd) < ($1.line?.count ?? 0, $1.epd) }
+    }
+
+    /// A position from the masters database: their moves, and on your turn the one Stockfish likes best.
+    private static func theoryNode(_ mi: Backend.BookInfo, _ pos: Position, white: Bool, line: [String]) async -> OpeningBook.Node? {
+        let myTurn = pos.whiteToMove == white
+        var cands: [String: OpeningBook.Cand] = [:]
+        for mm in mi.moves {
+            guard let mv = pos.move(san: mm.san) else { continue }
+            let share = Double(mm.games) / Double(mi.total) * 100
+            if share >= 1 { cands[mv.uci] = .init(uci: mv.uci, san: pos.san(mv), mine: 0, masters: share) }
+        }
+        guard !cands.isEmpty else { return nil }
+        if myTurn {
+            let r = await Stockfish.shared.search(fen: pos.fen, depth: 14, multiPV: 3)
+            for l in r.lines { cands[l.move]?.eval = l.score }
+            if !cands.values.contains(where: { $0.eval != nil && ($0.masters ?? 0) >= 5 }) {
+                for c in cands.values.sorted(by: { ($0.masters ?? 0) > ($1.masters ?? 0) }).prefix(2) {
+                    guard let mv = Move(uci: c.uci) else { continue }
+                    let r2 = await Stockfish.shared.search(fen: pos.played(mv).fen, depth: 12)
+                    cands[c.uci]?.eval = -(r2.best?.score ?? 0)
+                }
+            }
+            guard let best = cands.values.filter({ $0.eval != nil && ($0.masters ?? 0) >= 5 }).max(by: { $0.eval! < $1.eval! }) else { return nil }
+            cands[best.uci]?.book = true
+        }
+        return .init(epd: pos.epd, white: white, myTurn: myTurn, games: 0,
+                     cands: cands.values.sorted { ($0.book ? 1 : 0, $0.masters ?? 0) > ($1.book ? 1 : 0, $1.masters ?? 0) }, line: line)
+    }
+
+    /// Past the masters database: Stockfish's best moves for whoever is to play.
+    private static func engineNode(_ pos: Position, white: Bool, line: [String]) async -> OpeningBook.Node? {
+        let r = await Stockfish.shared.search(fen: pos.fen, depth: 15, multiPV: 3)
+        let myTurn = pos.whiteToMove == white
+        let cands = r.lines.enumerated().compactMap { i, l -> OpeningBook.Cand? in
+            guard let mv = Move(uci: l.move), pos.isLegal(mv), i == 0 || r.lines[0].score - l.score < 60 else { return nil }
+            return .init(uci: l.move, san: pos.san(mv), mine: 0, eval: l.score, book: myTurn && i == 0)
+        }
+        return cands.isEmpty ? nil : .init(epd: pos.epd, white: white, myTurn: myTurn, games: 0, cands: cands, line: line, engine: true)
+    }
+
+    /// Adds the book move to one of your own positions, by the same rules as `build`.
+    private static func scored(_ n: OpeningBook.Node) async -> OpeningBook.Node? {
+        guard let pos = Position(fen: n.epd + " 0 1") else { return nil }
+        var cands = Dictionary(n.cands.map { ($0.uci, $0) }, uniquingKeysWith: { a, _ in a })
+        for l in await Stockfish.shared.search(fen: pos.fen, depth: 14, multiPV: 4).lines {
+            guard let mv = Move(uci: l.move), pos.isLegal(mv) else { continue }
+            var c = cands[l.move] ?? .init(uci: l.move, san: pos.san(mv), mine: 0)
+            c.eval = l.score; cands[l.move] = c
+        }
+        let known = cands.values.contains { $0.masters != nil }
+        let all = cands.values.filter { $0.eval != nil }
+        let pool = known ? all.filter { ($0.masters ?? 0) >= 1 } : all
+        guard let best = (pool.isEmpty ? all : pool).max(by: { $0.eval! < $1.eval! }) else { return nil }
+        var pick = best.uci
+        if let h = cands.values.max(by: { $0.mine < $1.mine }), h.mine >= 5, (h.myScore ?? 0) >= 45, let he = h.eval, best.eval! - he <= 35,
+           !known || (h.masters ?? 0) >= 1 { pick = h.uci }
+        cands[pick]?.book = true
+        return .init(epd: n.epd, white: n.white, myTurn: true, games: n.games,
+                     cands: cands.values.sorted { ($0.book ? 1 : 0, $0.mine, $0.masters ?? 0) > ($1.book ? 1 : 0, $1.mine, $1.masters ?? 0) }, line: n.line)
     }
 }

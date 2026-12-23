@@ -219,11 +219,13 @@ struct ReportView: View {
 
 struct SecondaryStyle: ButtonStyle {
     var primary = false
+    @Environment(\.isEnabled) private var enabled
+    init(primary: Bool = false) { self.primary = primary }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
             .frame(maxWidth: .infinity).padding(.vertical, 11)
             .background(primary ? Theme.green : Theme.card2, in: RoundedRectangle(cornerRadius: 10))
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
     }
 }
 

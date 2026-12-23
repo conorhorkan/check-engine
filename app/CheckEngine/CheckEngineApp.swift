@@ -26,6 +26,7 @@ enum Route: Hashable {
     case review(String, Int)
     case playOut(fen: String, elo: Int, white: Bool, title: String)
     case threats
+    case coach
 }
 
 /// Where taps on notifications land.
@@ -92,6 +93,7 @@ struct MainView: View {
         case .review(let id, let ply): ReviewView(id: id, startPly: ply)
         case .playOut(let fen, let elo, let white, let title): PlayOutView(fen: fen, elo: elo, playWhite: white, title: title)
         case .threats: ThreatSpotterView()
+        case .coach: CoachView()
         }
     }
 
