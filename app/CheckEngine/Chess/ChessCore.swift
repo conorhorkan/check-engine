@@ -57,6 +57,12 @@ struct Position: Hashable {
     var halfmove = 0
     var fullmove = 1
 
+    /// Neither side can mate: bare kings, or one minor piece.
+    var isBare: Bool {
+        let rest = board.compactMap { $0?.kind }.filter { $0 != .king }
+        return rest.isEmpty || rest == [.knight] || rest == [.bishop]
+    }
+
     static let startFEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
     static let start = Position(fen: startFEN)!
 
@@ -304,7 +310,8 @@ struct ParsedGame {
     var clocks: [Double?] = []     // seconds left after each move
     var tags: [String: String] = [:]
 
-    init(pgn: String) {
+    /// `limit` stops after that many moves, for when only the opening matters.
+    init(pgn: String, limit: Int = .max) {
         var body = ""
         for line in pgn.split(separator: "\n", omittingEmptySubsequences: false) {
             let t = line.trimmingCharacters(in: .whitespaces)
@@ -317,7 +324,7 @@ struct ParsedGame {
         // Walk tokens, keeping comments (clock) attached to the move before them.
         var i = body.startIndex
         var pos = positions[0]
-        while i < body.endIndex {
+        while i < body.endIndex, moves.count < limit {
             let c = body[i]
             if c == "{" {
                 let end = body[i...].firstIndex(of: "}") ?? body.endIndex

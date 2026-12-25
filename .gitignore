@@ -5,3 +5,4 @@ tools/openings/out/
 .env*
 supabase/.temp/
 app/CheckEngine/Stockfish/*.nnue
+xcuserdata/

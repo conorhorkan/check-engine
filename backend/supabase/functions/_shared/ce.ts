@@ -106,7 +106,8 @@ export async function sendApns(
       'content-type': 'application/json',
     },
     body: JSON.stringify({
-      aps: { alert: { title: msg.title, body: msg.body }, sound: 'default', 'thread-id': msg.thread, 'mutable-content': 1 },
+      aps: { alert: { title: msg.title, body: msg.body }, sound: 'default', 'thread-id': msg.thread, 'mutable-content': 1,
+        'content-available': 1 },   // wakes the app so Stockfish can start on the game,
       route: msg.route,
     }),
   });

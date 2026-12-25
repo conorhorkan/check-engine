@@ -51,9 +51,9 @@ struct CoachView: View {
                 Card {
                     SectionLabel(text: "UNFINISHED GAME")
                     HStack {
-                        Text("Move \(g.moves.count / 2 + 1) as \(g.white ? "White" : "Black") vs \(String(g.elo))").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                        Text("Move \(g.moves.count / 2 + 1) as \(g.white ? "White" : "Black") vs \(String(g.elo))").font(.app(size: 16, weight: .semibold)).foregroundStyle(.white)
                         Spacer()
-                        Button("Resume") { resume(g) }.font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                        Button("Resume") { resume(g) }.font(.app(size: 15, weight: .bold)).foregroundStyle(.white)
                             .padding(.horizontal, 16).padding(.vertical, 9).background(Theme.green, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
@@ -63,11 +63,11 @@ struct CoachView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(String(elo)).font(Theme.title(34)).foregroundStyle(Theme.amber)
                     Spacer()
-                    Button("Match my rating") { elo = suggestedElo }.font(.system(size: 13, weight: .semibold))
+                    Button("Match my rating") { elo = suggestedElo }.font(.app(size: 13, weight: .semibold))
                 }
                 Slider(value: Binding(get: { Double(max(600, elo)) }, set: { elo = Int($0) }), in: 600...2800, step: 50).tint(Theme.green)
                     .accessibilityLabel("Strength")
-                Text(elo < 1320 ? "Below 1320 the strength is approximate." : "Stockfish plays at about this rating.").font(.system(size: 12.5)).foregroundStyle(Theme.dim)
+                Text(elo < 1320 ? "Below 1320 the strength is approximate." : "Stockfish plays at about this rating.").font(.app(size: 12.5)).foregroundStyle(Theme.dim)
             }
             Card {
                 SectionLabel(text: "YOU PLAY")
@@ -77,8 +77,8 @@ struct CoachView: View {
                 .pickerStyle(.segmented)
                 Toggle(isOn: $pauseOnMistakes) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Stop me on mistakes").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                        Text("Pauses so you can try again before Stockfish replies.").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                        Text("Stop me on mistakes").font(.app(size: 15, weight: .semibold)).foregroundStyle(.white)
+                        Text("Pauses so you can try again before Stockfish replies.").font(.app(size: 12.5)).foregroundStyle(Theme.muted)
                     }
                 }
                 .tint(Theme.green)
@@ -99,12 +99,12 @@ struct CoachView: View {
                     NavigationLink(value: Route.review(r.id, r.keyPly ?? 0)) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("\(r.result == "win" ? "Beat" : r.result == "draw" ? "Drew with" : "Lost to") Stockfish \(String(r.oppRating))").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                                Text("\(r.ended.formatted(.dateTime.month(.abbreviated).day())) · \((r.moves.count + 1) / 2) moves · \(r.opening.map(OpeningNames.family) ?? "No opening")").font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                                Text("\(r.result == "win" ? "Beat" : r.result == "draw" ? "Drew with" : "Lost to") Stockfish \(String(r.oppRating))").font(.app(size: 15, weight: .semibold)).foregroundStyle(.white)
+                                Text("\(r.ended.formatted(.dateTime.month(.abbreviated).day())) · \((r.moves.count + 1) / 2) moves · \(r.opening.map(OpeningNames.family) ?? "No opening")").font(.app(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
                             }
                             Spacer()
-                            Text("\(Int(r.accuracy.rounded()))%").font(.system(size: 15, weight: .bold).monospacedDigit()).foregroundStyle(.white)
-                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
+                            Text("\(Int(r.accuracy.rounded()))%").font(.app(size: 15, weight: .bold).monospacedDigit()).foregroundStyle(.white)
+                            Image(systemName: "chevron.right").font(.app(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
                     }
@@ -112,7 +112,7 @@ struct CoachView: View {
                 }
             }
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-            Text("The percentage is your accuracy. Mistakes from these games come up in Puzzles.").font(.system(size: 12)).foregroundStyle(Theme.dim)
+            Text("The percentage is your accuracy. Mistakes from these games come up in Puzzles.").font(.app(size: 12)).foregroundStyle(Theme.dim)
         }
     }
 
@@ -129,7 +129,7 @@ struct CoachView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let r = report { summary(r) } else { coach }
-                    if !moves.isEmpty { Text(moveText).font(.system(size: 13).monospaced()).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true) }
+                    if !moves.isEmpty { Text(moveText).font(.app(size: 13).monospaced()).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
@@ -147,13 +147,13 @@ struct CoachView: View {
             if let f = feedback {
                 HStack(spacing: 8) {
                     CategoryBadge(category: f.category)
-                    Text("\(f.san) · \(f.category.label)").font(.system(size: 17, weight: .bold)).foregroundStyle(f.category == .book ? .white : f.category.color)
+                    Text("\(f.san) · \(f.category.label)").font(.app(size: 17, weight: .bold)).foregroundStyle(f.category == .book ? .white : f.category.color)
                     Spacer()
-                    Text(evalText(white ? f.after : -f.after)).font(.system(size: 14, weight: .bold).monospacedDigit()).foregroundStyle(Theme.muted)
+                    Text(evalText(white ? f.after : -f.after)).font(.app(size: 14, weight: .bold).monospacedDigit()).foregroundStyle(Theme.muted)
                 }
-                Text(explain(f)).font(.system(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                Text(explain(f)).font(.app(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
-            Text(status).font(.system(size: feedback == nil ? 17 : 14, weight: .semibold)).foregroundStyle(.white)
+            Text(status).font(.app(size: feedback == nil ? 17 : 14, weight: .semibold)).foregroundStyle(.white)
         }
     }
 
@@ -205,13 +205,13 @@ struct CoachView: View {
                 FlapStat(label: "YOU", value: String(Int(r.accuracy.rounded())), width: 3)
                 FlapStat(label: "STOCKFISH", value: String(Int(r.oppAccuracy.rounded())), width: 3)
             }
-            Text("Accuracy, out of 100.").font(.system(size: 12.5)).foregroundStyle(Theme.dim)
+            Text("Accuracy, out of 100.").font(.app(size: 12.5)).foregroundStyle(Theme.dim)
             let shown = Category.allCases.filter { r.count($0) > 0 }
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
                 ForEach(shown, id: \.self) { c in
                     HStack(spacing: 8) {
                         CategoryBadge(category: c)
-                        Text("\(c.label) · \(r.count(c))").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        Text("\(c.label) · \(r.count(c))").font(.app(size: 14, weight: .semibold)).foregroundStyle(.white)
                     }
                 }
             }
@@ -230,12 +230,7 @@ struct CoachView: View {
     private var over: Bool {
         if pos.legalMoves().isEmpty || pos.halfmove >= 100 { return true }
         if positions.filter({ $0.epd == pos.epd }).count >= 3 { return true }
-        return bare
-    }
-    /// Neither side can mate: bare kings, or one minor piece.
-    private var bare: Bool {
-        let rest = pos.boardFEN.lowercased().filter { "pnbrq".contains($0) }
-        return rest.isEmpty || rest == "n" || rest == "b"
+        return pos.isBare
     }
     private var result: String {
         if resigned { return "loss" }

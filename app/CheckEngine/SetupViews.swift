@@ -55,10 +55,10 @@ private struct WelcomeStep: View {
     }
     private func feature(_ icon: String, _ title: String, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon).font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.amber).frame(width: 26)
+            Image(systemName: icon).font(.app(size: 18, weight: .semibold)).foregroundStyle(Theme.amber).frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                Text(text).font(.system(size: 14)).foregroundStyle(Theme.muted)
+                Text(title).font(.app(size: 16, weight: .bold)).foregroundStyle(.white)
+                Text(text).font(.app(size: 14)).foregroundStyle(Theme.muted)
             }
         }
     }
@@ -78,23 +78,23 @@ private struct UsernameStep: View {
         VStack(alignment: .leading, spacing: 16) {
             Spacer()
             Text("Who do you play as on Chess.com?").font(Theme.title(31))
-            Text("Check Engine reads your public games. No password needed.").font(.system(size: 15)).foregroundStyle(Theme.muted)
+            Text("Check Engine reads your public games. No password needed.").font(.app(size: 15)).foregroundStyle(Theme.muted)
             TextField("", text: $typed, prompt: Text("Chess.com username").foregroundStyle(Theme.dim))
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .font(.system(size: 17, weight: .semibold))
+                .font(.app(size: 17, weight: .semibold))
                 .padding(.horizontal, 14).frame(height: 52)
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(focused ? Theme.green : Theme.line, lineWidth: 2))
                 .focused($focused).submitLabel(.search).onSubmit(check)
                 .onChange(of: typed) { _, _ in found = nil; error = nil }
-            if let error { Text(error).font(.system(size: 13)).foregroundStyle(Theme.red) }
+            if let error { Text(error).font(.app(size: 13)).foregroundStyle(Theme.red) }
             if let p = found {
                 HStack(spacing: 12) {
                     AsyncImage(url: p.avatar.flatMap(URL.init)) { $0.resizable() } placeholder: { Image("Knight").resizable() }
                         .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(p.username).font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
-                        Text("Found on Chess.com").font(.system(size: 13)).foregroundStyle(Theme.green)
+                        Text(p.username).font(.app(size: 17, weight: .bold)).foregroundStyle(.white)
+                        Text("Found on Chess.com").font(.app(size: 13)).foregroundStyle(Theme.green)
                     }
                     Spacer()
                 }
@@ -104,14 +104,14 @@ private struct UsernameStep: View {
             if let p = found {
                 PrimaryButton(title: "That's me") {
                     let name = p.username.lowercased()
-                    if name != username { store.reset(); Keychain.set("deviceSecret", nil) }
+                    if name != username { store.reset() }   // this phone keeps its registration, which moves to the new player
                     username = name
                     next()
                 }
             } else {
                 Button(action: check) {
                     Group { if checking { ProgressView() } else { Text("Find me") } }
-                        .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                        .font(.app(size: 17, weight: .bold)).foregroundStyle(.white)
                         .frame(maxWidth: .infinity).frame(height: 52)
                         .background(Theme.green.opacity(typed.isEmpty ? 0.4 : 1), in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -146,7 +146,7 @@ private struct ImportStep: View {
             Text("Reading your games").font(Theme.title(30)).padding(.top, 24)
             HStack {
                 FlapStat(label: "GAMES", value: String(store.games.count), width: 4, size: 24)
-                FlapStat(label: "ANALYSED", value: String(analysed), width: 3, size: 24)
+                FlapStat(label: "ANALYZED", value: String(analysed), width: 3, size: 24)
             }
             .padding(.vertical, 14).background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
             VStack(alignment: .leading, spacing: 12) {
@@ -154,15 +154,15 @@ private struct ImportStep: View {
                 task("Review your recent games with Stockfish", done: !store.reports.isEmpty && store.analysing == nil, active: store.analysing != nil,
                      detail: store.analysing.map { "\($0.done) of \($0.total)" })
                 task("Turn your mistakes into puzzles", done: !store.cards.isEmpty)
-                task("Build your openings book", done: store.book != nil, active: store.bookProgress != nil)
+                task("Build your openings book", done: store.book != nil && store.book?.starter != true, active: store.bookProgress != nil)
                 task("Set goals from your numbers", done: Goals.current(store) != nil)
             }
             .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
-            if let e = store.loadError { Text(e).font(.system(size: 13)).foregroundStyle(Theme.red) }
+            if let e = store.loadError { Text(e).font(.app(size: 13)).foregroundStyle(Theme.red) }
             Text("Openings use all your games. Puzzles use rapid and blitz. Goals follow rapid. You can change any of this in Settings.")
-                .font(.system(size: 13)).foregroundStyle(Theme.dim)
+                .font(.app(size: 13)).foregroundStyle(Theme.dim)
             Spacer()
-            Text(store.games.isEmpty ? "" : "You can carry on while older games are reviewed.").font(.system(size: 13)).foregroundStyle(Theme.muted)
+            Text(store.games.isEmpty ? "" : "You can carry on while older games are reviewed.").font(.app(size: 13)).foregroundStyle(Theme.muted)
             PrimaryButton(title: "Continue", color: store.games.isEmpty ? Theme.green.opacity(0.4) : Theme.green) { if !store.games.isEmpty { next() } }
         }
         .padding(20)
@@ -177,9 +177,9 @@ private struct ImportStep: View {
                 else { Image(systemName: "circle").foregroundStyle(Theme.dim) }
             }
             .frame(width: 20)
-            Text(t).font(.system(size: 15)).foregroundStyle(done || active ? .white : Theme.muted)
+            Text(t).font(.app(size: 15)).foregroundStyle(done || active ? .white : Theme.muted)
             Spacer()
-            if let detail { Text(detail).font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.muted) }
+            if let detail { Text(detail).font(.app(size: 13).monospacedDigit()).foregroundStyle(Theme.muted) }
         }
     }
 }
@@ -192,29 +192,29 @@ private struct ClaudeKeyStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Spacer()
-            Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(Theme.amber)
+            Image(systemName: "sparkles").font(.app(size: 34)).foregroundStyle(Theme.amber)
             Text("Ask Claude (optional)").font(Theme.title(30))
             Text("Ask about the plans behind any opening position. It uses your own Anthropic API key, capped at $5 a month. Without a key, everything else works.")
-                .font(.system(size: 15)).foregroundStyle(Theme.muted)
+                .font(.app(size: 15)).foregroundStyle(Theme.muted)
             KeyField(key: $key)
-            if let error { Text(error).font(.system(size: 13)).foregroundStyle(Theme.red) }
-            Text("Stored in this phone's Keychain. Only ever sent to api.anthropic.com.").font(.system(size: 12.5)).foregroundStyle(Theme.dim)
+            if let error { Text(error).font(.app(size: 13)).foregroundStyle(Theme.red) }
+            Text("Stored in this phone's Keychain. Only ever sent to api.anthropic.com.").font(.app(size: 12.5)).foregroundStyle(Theme.dim)
             Spacer()
             Button(action: save) {
                 Group { if testing { ProgressView() } else { Text("Check and save") } }
-                    .font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                    .font(.app(size: 16, weight: .bold)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(.vertical, 14)
                     .background(Theme.green.opacity(key.hasPrefix("sk-ant-") ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 12))
             }
             .disabled(!key.hasPrefix("sk-ant-") || testing)
-            Button("Skip for now", action: next).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity)
+            Button("Skip for now", action: next).font(.app(size: 15, weight: .semibold)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity)
         }
         .padding(20)
     }
     private func save() {
         testing = true; error = nil
         Task {
-            if await Claude.test(key) { next() } else { error = "Anthropic didn't accept that key." }
+            if let problem = await Claude.test(key) { error = problem } else { next() }
             testing = false
         }
     }
@@ -225,7 +225,7 @@ struct KeyField: View {
     var body: some View {
         SecureField("", text: $key, prompt: Text("sk-ant-…").foregroundStyle(Theme.dim))
             .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .font(.system(size: 16, weight: .semibold).monospaced())
+            .font(.app(size: 16, weight: .semibold).monospaced())
             .padding(.horizontal, 14).frame(height: 50)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(!key.isEmpty && !key.hasPrefix("sk-ant-") ? Theme.red : Theme.line, lineWidth: 2))
@@ -243,16 +243,16 @@ private struct GoalsStep: View {
                 Card {
                     if let g {
                         HStack {
-                            Text("\(g.rating.map(String.init) ?? "–") → \(g.target.map(String.init) ?? "–")").font(.system(size: 26, weight: .bold).monospacedDigit()).foregroundStyle(.white)
+                            Text("\(g.rating.map(String.init) ?? "–") → \(g.target.map(String.init) ?? "–")").font(.app(size: 26, weight: .bold).monospacedDigit()).foregroundStyle(.white)
                             Spacer()
                             Text(g.speed.uppercased()).font(Theme.label).foregroundStyle(Theme.muted)
                         }
                         line("Blunders a game", String(format: "%.1f", g.blunders.now), String(format: "%.1f", g.blunders.goal))
                         line("Clock used", "\(Int(g.clock.now))%", "\(Int(g.clock.goal))%")
                         line("Lost from better", "\(Int(g.lostFromBetter.now))%", "\(Int(g.lostFromBetter.goal))%")
-                        if g.provisional { Text("Provisional: based on \(g.games) games so far.").font(.system(size: 12)).foregroundStyle(Theme.amber) }
+                        if g.provisional { Text("Provisional: based on \(g.games) games so far.").font(.app(size: 12)).foregroundStyle(Theme.amber) }
                     } else {
-                        Text("Your goals appear as Stockfish reviews your games. Rating target: the next round hundred.").font(.system(size: 14)).foregroundStyle(Theme.muted)
+                        Text("Your goals appear as Stockfish reviews your games. Rating target: the next round hundred.").font(.app(size: 14)).foregroundStyle(Theme.muted)
                     }
                 }
                 NotificationSwitches()
@@ -265,11 +265,11 @@ private struct GoalsStep: View {
     }
     private func line(_ n: String, _ now: String, _ goal: String) -> some View {
         HStack {
-            Text(n).font(.system(size: 15)).foregroundStyle(Theme.muted)
+            Text(n).font(.app(size: 15)).foregroundStyle(Theme.muted)
             Spacer()
-            Text(now).font(.system(size: 15, weight: .bold).monospacedDigit()).foregroundStyle(.white)
-            Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.dim)
-            Text(goal).font(.system(size: 15, weight: .bold).monospacedDigit()).foregroundStyle(Theme.amber)
+            Text(now).font(.app(size: 15, weight: .bold).monospacedDigit()).foregroundStyle(.white)
+            Image(systemName: "arrow.right").font(.app(size: 10, weight: .bold)).foregroundStyle(Theme.dim)
+            Text(goal).font(.app(size: 15, weight: .bold).monospacedDigit()).foregroundStyle(Theme.amber)
         }
     }
 }
@@ -289,7 +289,7 @@ struct NotificationSwitches: View {
             Toggle("Reminder at 7:30 PM if you haven't trained", isOn: $reminder)
             Toggle("Sunday summary", isOn: $weekly)
         }
-        .font(.system(size: 15)).tint(Theme.green)
+        .font(.app(size: 15)).tint(Theme.green)
         .onChange(of: [report, best, goal, reminder, weekly]) { _, _ in Notifications.syncWithBackend() }
     }
 }
@@ -308,6 +308,7 @@ struct SettingsView: View {
     @State private var key = ""
     @State private var keyStatus: String?
     @State private var confirmDelete = false
+    @State private var deleteLater = false
 
     var body: some View {
         NavigationStack {
@@ -327,7 +328,7 @@ struct SettingsView: View {
                     Picker("Puzzles a day", selection: $store.dailyPuzzles) { ForEach([10, 20, 30, 50], id: \.self) { Text(String($0)).tag($0) } }
                 } footer: { Text("The rest wait their turn. You can always do extra.") }
                 Section("Board") {
-                    Picker("Colours", selection: $boardTheme) { Text("Green").tag("green"); Text("Wood").tag("wood") }
+                    Picker("Colors", selection: $boardTheme) { Text("Green").tag("green"); Text("Wood").tag("wood") }
                     Toggle("Coordinates", isOn: $coordinates)
                     Toggle("Opponent replies automatically in Openings", isOn: $autoReply)
                 }
@@ -339,10 +340,10 @@ struct SettingsView: View {
                         Button("Remove key", role: .destructive) { Claude.setKey(nil); keyStatus = "Removed." }
                     } else {
                         KeyField(key: $key)
-                        Button("Check and save") { Task { keyStatus = await Claude.test(key) ? "Saved." : "Anthropic didn't accept that key." } }
+                        Button("Check and save") { keyStatus = "Checking…"; Task { keyStatus = await Claude.test(key) ?? "Saved." } }
                             .disabled(!key.hasPrefix("sk-ant-"))
                     }
-                    if let keyStatus { Text(keyStatus).font(.system(size: 13)).foregroundStyle(Theme.muted) }
+                    if let keyStatus { Text(keyStatus).font(.app(size: 13)).foregroundStyle(Theme.muted) }
                 } header: { Text("Ask Claude") } footer: { Text("Your own Anthropic API key, kept in the Keychain. Capped at $5 a month.") }
                 EngineCheck()
                 Section {
@@ -362,16 +363,22 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .confirmationDialog("Delete everything Check Engine stores about you?", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) {
-                    Task { await Backend.deleteEverything(); Claude.setKey(nil); store.reset(); onboarded = false; username = ""; dismiss() }
+                    Task { await Notifications.inTurn { if await Backend.deleteEverything() { forget() } else { deleteLater = true } } }
                 }
             }
+            .alert("The server can't be reached", isPresented: $deleteLater) {
+                Button("OK") { forget() }
+            } message: { Text("Everything on this phone is deleted now. The server's copy goes the next time you open Check Engine online.") }
+            .onChange(of: [speed, puzzleSpeeds]) { _, _ in Notifications.syncWithBackend(); store.startAnalysis() }
         }
         .presentationBackground(Theme.bg)
     }
 
+    private func forget() { Claude.setKey(nil); store.reset(); onboarded = false; username = ""; dismiss() }
+
     private func speedToggles(_ title: String, _ value: Binding<String>, _ all: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 15))
+            Text(title).font(.app(size: 15))
             HStack {
                 ForEach(all, id: \.self) { s in
                     let on = value.wrappedValue.split(separator: ",").contains(Substring(s))
@@ -380,7 +387,7 @@ struct SettingsView: View {
                         if on { set.remove(s) } else { set.insert(s) }
                         if !set.isEmpty { value.wrappedValue = all.filter(set.contains).joined(separator: ",") }
                     }
-                    .font(.system(size: 13, weight: .bold)).foregroundStyle(on ? .white : Theme.muted)
+                    .font(.app(size: 13, weight: .bold)).foregroundStyle(on ? .white : Theme.muted)
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .background(on ? Theme.green : Theme.card2, in: Capsule())
                     .buttonStyle(.plain)
@@ -406,7 +413,7 @@ private struct EngineCheck: View {
                 }
             }
             .disabled(running)
-            if let result { Text(result).font(.system(size: 13).monospaced()).foregroundStyle(Theme.muted) }
+            if let result { Text(result).font(.app(size: 13).monospaced()).foregroundStyle(Theme.muted) }
         } header: { Text("Engine") } footer: { Text("Game analysis runs on this phone.") }
     }
 }

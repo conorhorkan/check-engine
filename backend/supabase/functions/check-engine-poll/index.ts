@@ -4,7 +4,7 @@
 //   report  "Lost to a 1328 · −8"   (per speed, Settings → post-game report)
 //   best    "New best: 1403 rapid"  (the speed goals follow)
 // The full report (accuracy, key moment, blunders) is built on the phone by
-// Stockfish when the notification is opened; the server never analyses games.
+// Stockfish when the notification arrives; the server never analyses games.
 // Daily reminders and the weekly summary are local notifications on the phone.
 //
 // Deployed with verify_jwt off because the Vault secret is the credential.
@@ -96,7 +96,7 @@ async function checkDevice(db: Db, d: Device) {
   if (!sameMonth && d.last_game_end) {
     const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     const old = await getMonth(d.username, monthKey(prev), null);
-    if ('games' in old && old.games) games =[...old.games.filter((g) => g.rules === 'chess'), ...games];
+    if ('games' in old && old.games) games = [...old.games.filter((g) => g.rules === 'chess'), ...games];
   }
   games.sort((a, b) => a.end_time - b.end_time);
   const newest = games.length ? games[games.length - 1].end_time : d.last_game_end;
@@ -141,6 +141,13 @@ async function checkDevice(db: Db, d: Device) {
       bests[g.time_class] = mine.rating;
     }
   }
+  // Mark these games as handled before sending anything. If this fails nothing is sent and the next run tries again;
+  // the other way round, a failed update would send the same alerts every five minutes.
+  const { error } = await db.from('ce_devices').update({
+    last_game_end: newest, archive_month: month, archive_etag: res.etag, bests, updated_at: new Date().toISOString(),
+  }).eq('id', d.id);
+  if (error) throw new Error(`could not save progress: ${error.message}`);
+
   // Up to MAX_REPORTS games: one notification each. More (a bullet binge): one summary.
   if (reports.length > MAX_REPORTS) {
     const won = reports.filter((r) => r.result === 'Beat').length, lost = reports.filter((r) => r.result === 'Lost to').length;
@@ -157,9 +164,6 @@ async function checkDevice(db: Db, d: Device) {
     await notify(db, d, 'best', `New best: ${bests[tc]} ${tc}`, `Your highest ${tc} rating in the past year, up from ${bestFrom[tc]}.`, '/stats');
   }
 
-  await db.from('ce_devices').update({
-    last_game_end: newest, archive_month: month, archive_etag: res.etag, bests, updated_at: new Date().toISOString(),
-  }).eq('id', d.id);
   return `${fresh.length} new`;
 }
 

@@ -24,6 +24,7 @@ struct PuzzlesView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var router: Router
 
+    @ObservedObject private var flow = SessionFlow.shared
     @State private var queue: [String] = []
     @State private var theme = ""            // "" is every theme
     @State private var current: Puzzle?
@@ -50,10 +51,11 @@ struct PuzzlesView: View {
                 }
                 Spacer()
                 themeMenu
-                NavigationLink(value: Route.threats) {
-                    Label("Threats", systemImage: "eye").font(.system(size: 13, weight: .bold)).lineLimit(1).fixedSize().foregroundStyle(.white)
+                NavigationLink(value: Route.train) {
+                    Label("Train", systemImage: "figure.strengthtraining.traditional").font(.app(size: 13, weight: .bold)).lineLimit(1).fixedSize().foregroundStyle(.white)
                         .padding(.horizontal, 12).padding(.vertical, 9).background(Theme.card, in: Capsule())
                 }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16).padding(.top, 8)
             HStack {
@@ -65,7 +67,7 @@ struct PuzzlesView: View {
             if let p = current {
                 BoardView(position: board, lastMove: last, flipped: !p.report.playedWhite, movable: state == .solving || state == .wrong,
                           arrows: arrows, marks: hintSquare.map { [$0: Theme.amber.opacity(0.55)] } ?? [:]) { m in answer(m) }
-                Text(p.context).font(.system(size: 12.5)).foregroundStyle(Theme.dim).lineLimit(1).minimumScaleFactor(0.8)
+                Text(p.context).font(.app(size: 12.5)).foregroundStyle(Theme.dim).lineLimit(1).minimumScaleFactor(0.8)
                     .padding(.horizontal, 16).padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
                 feedback(p).padding(.horizontal, 16).padding(.top, 6)
                 Spacer(minLength: 8)
@@ -77,37 +79,36 @@ struct PuzzlesView: View {
         }
         .background(Theme.bg)
         .onAppear { if !started { started = true; startSession() } }
-        .onChange(of: router.startSession) { _, go in if go { router.startSession = false; startSession() } }
+        .onChange(of: router.startSession) { _, go in if go { router.startSession = false; if theme.isEmpty { startSession() } else { theme = "" } } }
+        .onChange(of: router.puzzleTheme) { _, t in if let t { router.puzzleTheme = nil; if theme == t { startSession() } else { theme = t } } }
+        .onChange(of: theme) { _, _ in startSession() }
         .onChange(of: store.cards.count) { _, _ in if current == nil && !sessionDone { startSession() } }
     }
 
-    private func matches(_ c: PuzzleCard) -> Bool { theme.isEmpty || c.line?.theme == theme }
+    private func matches(_ c: PuzzleCard) -> Bool { theme.isEmpty || (theme == Tactics.punish ? store.isGift(c) : c.line?.theme == theme) }
 
     /// Pick one kind of puzzle. Only the kinds you have are listed.
     private var themeMenu: some View {
-        let ready = store.cards.values.filter { $0.kind == .move && $0.line?.skip == false && store.report($0.game) != nil }
-        let counts = Dictionary(grouping: ready) { $0.line?.theme ?? "" }.mapValues(\.count).filter { !$0.key.isEmpty }
+        let gifts = store.giftCount
         return Menu {
             Picker("Theme", selection: $theme) {
                 Text("All themes").tag("")
-                ForEach(counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }, id: \.self) { Text("\($0) (\(counts[$0]!))").tag($0) }
+                if gifts > 0 { Text("\(Tactics.punish) (\(gifts))").tag(Tactics.punish) }
+                ForEach(store.themeCounts, id: \.name) { Text("\($0.name) (\($0.count))").tag($0.name) }
             }
         } label: {
-            Label(theme.isEmpty ? "Theme" : theme, systemImage: "line.3.horizontal.decrease").font(.system(size: 13, weight: .bold)).lineLimit(1)
+            Label(theme.isEmpty ? "Theme" : theme, systemImage: "line.3.horizontal.decrease").font(.app(size: 13, weight: .bold)).lineLimit(1)
                 .foregroundStyle(theme.isEmpty ? .white : Theme.amber)
                 .padding(.horizontal, 12).padding(.vertical, 9).background(Theme.card, in: Capsule())
         }
-        .onChange(of: theme) { _, _ in startSession() }
     }
 
     private func startSession() {
+        let size = flow.current == .puzzles ? SessionFlow.puzzles : 10
         sessionDone = false
-        // Ones you've missed first, then the longest. Skip any whose solution isn't checked yet, if there are enough.
-        func order(_ c: [PuzzleCard]) -> [PuzzleCard] {
-            c.sorted { ($0.misses > 0 ? 1 : 0, $0.line?.length ?? 0, $1.due) > ($1.misses > 0 ? 1 : 0, $1.line?.length ?? 0, $0.due) }
-        }
-        let due = store.duePuzzles.filter(matches), ready = due.filter { $0.line != nil }
-        var ids = order(ready.count >= 6 ? ready : due).prefix(10).map(\.id)
+        // Costliest mistakes first. Skip any whose solution isn't checked yet, if there are enough.
+        let due = (theme.isEmpty ? store.duePuzzles : store.everyDuePuzzle).filter(matches), ready = due.filter { $0.line != nil }
+        var ids = (ready.count >= 6 ? ready : due).prefix(size).map(\.id)
         if ids.count < 6 {
             // Top up with the puzzles you've found hardest, even if not due yet.
             let extra = store.cards.values.filter { $0.kind == .move && $0.line?.skip != true && !ids.contains($0.id) && matches($0) && store.report($0.game) != nil }
@@ -121,7 +122,7 @@ struct PuzzlesView: View {
     private func next() {
         arrows = []; misses = 0; state = .solving; last = nil; hintSquare = nil; step = 0; otherAnswer = false; triedGameMove = false
         guard let id = queue.first, let c = store.cards[id], let r = store.report(c.game) else {
-            if current != nil { sessionDone = true; store.markTrained() }
+            if current != nil { sessionDone = true; store.markTrained(); flow.finished(.puzzles) }
             current = nil; return
         }
         queue.removeFirst()
@@ -201,19 +202,19 @@ struct PuzzlesView: View {
         switch state {
         case .solving, .replying:
             VStack(alignment: .leading, spacing: 6) {
-                Text(step == 0 && state == .solving ? "Find the best move for \(p.report.playedWhite ? "White" : "Black")." : state == .replying ? "Right. They answer…" : "Good. Now what?")
-                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(step == 0 && state == .solving ? .white : Theme.green)
+                Text(step == 0 && state == .solving && theme == Tactics.punish && p.card.ply > 0 ? "They just played \(p.report.moves[p.card.ply - 1].san). Make them pay." : step == 0 && state == .solving ? "Find the best move for \(p.report.playedWhite ? "White" : "Black")." : state == .replying ? "Right. They answer…" : "Good. Now what?")
+                    .font(.app(size: 17, weight: .semibold)).foregroundStyle(step == 0 && state == .solving ? .white : Theme.green)
                 progress(p)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         case .wrong:
             VStack(alignment: .leading, spacing: 3) {
-                Text(triedGameMove ? "That's what you played in the game." : "Not that one. Try again.").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.red)
+                Text(triedGameMove ? "That's what you played in the game." : "Not that one. Try again.").font(.app(size: 17, weight: .semibold)).foregroundStyle(Theme.red)
                 if triedGameMove, p.card.ply + 1 < p.report.moves.count {
-                    Text("It allows \(p.report.moves[p.card.ply + 1].bestSan). Look for something better.").font(.system(size: 14)).foregroundStyle(Theme.muted)
+                    Text("It allows \(p.report.moves[p.card.ply + 1].bestSan). Look for something better.").font(.app(size: 14)).foregroundStyle(Theme.muted)
                 }
                 if misses >= 2, let h = hintSquare, let pc = board[h] {
-                    Text("Hint: move your \(String(describing: pc.kind)) on \(h.name).").font(.system(size: 14)).foregroundStyle(Theme.amber)
+                    Text("Hint: move your \(String(describing: pc.kind)) on \(h.name).").font(.app(size: 14)).foregroundStyle(Theme.amber)
                 }
                 progress(p)
             }
@@ -222,9 +223,9 @@ struct PuzzlesView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if !p.line.theme.isEmpty { SectionLabel(text: p.line.theme.uppercased()) }
                 Text(state == .revealed ? "It'll come back tomorrow." : otherAnswer ? "Also good. The main line:" : misses == 0 ? "Solved." : "Got there. It'll come back tomorrow.")
-                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(state == .revealed ? Theme.amber : Theme.green)
-                Text(solution(p)).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
-                Text(cost(p)).font(.system(size: 13)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    .font(.app(size: 17, weight: .semibold)).foregroundStyle(state == .revealed ? Theme.amber : Theme.green)
+                Text(solution(p)).font(.app(size: 14, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+                Text(cost(p)).font(.app(size: 13)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -237,7 +238,7 @@ struct PuzzlesView: View {
                 ForEach(0..<p.line.length, id: \.self) { i in
                     Capsule().fill(i < step || (i == step && state == .replying) ? Theme.green : i == step ? Theme.amber : Theme.card2).frame(width: 26, height: 5)
                 }
-                Text("Move \(step + 1) of \(p.line.length)").font(.system(size: 12.5)).foregroundStyle(Theme.dim).padding(.leading, 4)
+                Text("Move \(step + 1) of \(p.line.length)").font(.app(size: 12.5)).foregroundStyle(Theme.dim).padding(.leading, 4)
             }
             .accessibilityElement(children: .combine)
         }
@@ -255,17 +256,20 @@ struct PuzzlesView: View {
                 Button("Show me") { reveal(p) }.buttonStyle(SecondaryStyle())
                 Button("Skip") { queue.append(p.card.id); next() }.buttonStyle(SecondaryStyle())
             }
+            .disabled(state == .replying)   // their move is on its way: you haven't seen the next question yet
         }
     }
 
     @ViewBuilder private var empty: some View {
         if sessionDone {
             Card {
-                Text("Session done").font(Theme.title(24))
+                Text(flow.active ? "Puzzles done" : "Round done").font(Theme.title(24))
                 Text("You solved \(store.solvedToday) today\(store.dueToday > 0 ? ", with \(store.dueToday) to go" : ". That's all of today's puzzles"). Your streak is \(store.streak) day\(store.streak == 1 ? "" : "s"). Puzzles you missed come back tomorrow.")
-                    .font(.system(size: 15)).foregroundStyle(Theme.muted)
-                NavigationLink(value: Route.threats) { Text("Spot threats next") }.buttonStyle(SecondaryStyle(primary: true))
-                Button(store.dueToday > 0 ? "Next round" : "Do extra") { startSession() }.buttonStyle(SecondaryStyle())
+                    .font(.app(size: 15)).foregroundStyle(Theme.muted)
+                if !flow.active {
+                    NavigationLink(value: Route.threats) { Text("Spot threats next") }.buttonStyle(SecondaryStyle(primary: true))
+                    Button(store.dueToday > 0 ? "Next round" : "Do extra") { startSession() }.buttonStyle(SecondaryStyle())
+                }
             }
         } else if !store.cards.values.contains(where: { $0.kind == .move }) {
             Card {
@@ -273,15 +277,15 @@ struct PuzzlesView: View {
                 Text(store.analysing != nil
                      ? "Stockfish is reviewing your games. Every mistake it finds becomes a puzzle here."
                      : "When Stockfish finds a mistake in your games, it turns up here as a puzzle. Play a game, then come back.")
-                    .font(.system(size: 15)).foregroundStyle(Theme.muted)
+                    .font(.app(size: 15)).foregroundStyle(Theme.muted)
                 if let a = store.analysing { AnalysisProgress(done: a.done, total: a.total, current: a.current) }
             }
         } else {
             Card {
                 Text("All caught up").font(Theme.title(24))
                 Text("Nothing is due. Puzzles come back on a schedule: 1, 3, 7, 16, then 35 days after you solve them.")
-                    .font(.system(size: 15)).foregroundStyle(Theme.muted)
-                Button("Practise anyway") { startSession() }.buttonStyle(SecondaryStyle(primary: true))
+                    .font(.app(size: 15)).foregroundStyle(Theme.muted)
+                Button("Practice anyway") { startSession() }.buttonStyle(SecondaryStyle(primary: true))
             }
         }
     }
@@ -310,20 +314,23 @@ struct ThreatSpotterView: View {
                 }
                 Group {
                     if let ok = result {
-                        Text(ok ? "Yes: \(passed.san(t))." : "They threatened \(passed.san(t)).").font(.system(size: 17, weight: .semibold))
+                        Text(ok ? "Yes: \(passed.san(t))." : "They threatened \(passed.san(t)).").font(.app(size: 17, weight: .semibold))
                             .foregroundStyle(ok ? Theme.green : Theme.amber)
                         Text("In the game you played \(r.moves[c.ply].san) and missed it. Before every move, ask what their last move wants.")
-                            .font(.system(size: 13.5)).foregroundStyle(Theme.muted)
+                            .font(.app(size: 13.5)).foregroundStyle(Theme.muted)
                     } else {
                         Text(tries == 0 ? "Play your opponent's move: what are they threatening?" : "Not quite. One more try.")
-                            .font(.system(size: 17, weight: .semibold)).foregroundStyle(tries == 0 ? .white : Theme.red)
-                        Text("From your game vs \(String(r.oppRating)), \(r.ended.formatted(.dateTime.month(.abbreviated).day())).").font(.system(size: 13)).foregroundStyle(Theme.dim)
+                            .font(.app(size: 17, weight: .semibold)).foregroundStyle(tries == 0 ? .white : Theme.red)
+                        Text("From your game vs \(String(r.oppRating)), \(r.ended.formatted(.dateTime.month(.abbreviated).day())).").font(.app(size: 13)).foregroundStyle(Theme.dim)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
                 Spacer()
                 if result != nil {
-                    PrimaryButton(title: index + 1 < ids.count ? "Next position" : "Finish") { index += 1; result = nil; tries = 0 }
+                    PrimaryButton(title: index + 1 < ids.count ? "Next position" : "Finish") {
+                        index += 1; result = nil; tries = 0
+                        if index == ids.count { store.markTrained(); SessionFlow.shared.finished(.threats) }
+                    }
                         .padding(.horizontal, 16).padding(.bottom, 10)
                 } else {
                     Button("Show me") { result = false; store.grade(c.id, solved: false) }.buttonStyle(SecondaryStyle())
@@ -333,7 +340,7 @@ struct ThreatSpotterView: View {
                 Card {
                     Text(ids.isEmpty ? "No threats to spot yet" : "Done: \(score) of \(ids.count)").font(Theme.title(22))
                     Text(ids.isEmpty ? "These come from games where a mistake of yours missed what the opponent was threatening. Stockfish adds them as it reviews your games."
-                         : "Missed ones come back tomorrow.").font(.system(size: 15)).foregroundStyle(Theme.muted)
+                         : "Missed ones come back tomorrow.").font(.app(size: 15)).foregroundStyle(Theme.muted)
                 }
                 .padding(.horizontal, 16)
                 Spacer()
@@ -342,8 +349,9 @@ struct ThreatSpotterView: View {
         .background(Theme.bg)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
+            guard ids.isEmpty else { return }
             let due = store.dueThreats.map(\.id)
-            ids = Array((due.isEmpty ? store.cards.values.filter { $0.kind == .threat }.sorted { $0.due < $1.due }.map(\.id) : due).prefix(5))
+            ids = Array((due.isEmpty ? store.cards.values.filter { $0.kind == .threat }.sorted { $0.due < $1.due }.map(\.id) : due).prefix(SessionFlow.shared.current == .threats ? SessionFlow.threats : 5))
         }
     }
 }

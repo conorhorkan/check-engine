@@ -4,13 +4,13 @@ title: Privacy policy
 
 # Check Engine privacy policy
 
-*Last updated 17 December 2026*
+*Last updated 23 December 2026*
 
-Check Engine is a chess trainer for iPhone. It reads your public Chess.com games, analyses them on your phone, and builds practice from your mistakes. It has no accounts, no ads and no tracking.
+Check Engine is a chess trainer for iPhone. It reads your public Chess.com games, analyzes them on your phone, and builds practice from your mistakes. It has no accounts, no ads and no tracking.
 
 ## What stays on your phone
 
-- **Analysis.** Stockfish, the chess engine, runs on your iPhone. Your games are analysed there, not on a server.
+- **Analysis.** Stockfish, the chess engine, runs on your iPhone. Your games are analyzed there, not on a server.
 - **Your progress.** Puzzles you've solved, your streak, goals and settings are stored on the phone.
 - **Your Claude API key, if you add one.** It is kept in the iOS Keychain. It is sent only to Anthropic, when you use "Ask Claude", along with the position or game you asked about. Anthropic's handling of that request is covered by [Anthropic's privacy policy](https://www.anthropic.com/legal/privacy).
 
@@ -42,7 +42,7 @@ Nothing is sold or shared for advertising. There are no analytics or tracking SD
 
 ## Deleting your data
 
-In the app, go to **Settings → Delete my data**. This removes everything the server stores about you straight away. If you delete the app instead, the server removes your entry the next time it tries to notify you and Apple reports the app is gone.
+In the app, go to **Settings → Delete my data**. This removes everything the server stores about you straight away. If the server can't be reached at that moment, the app deletes it the next time you open it online. If you delete the app instead, the server removes your entry the next time it tries to notify you and Apple reports the app is gone.
 
 ## Children
 

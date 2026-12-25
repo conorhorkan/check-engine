@@ -9,7 +9,13 @@ struct PuzzleLine: Codable, Hashable {
     var accept: [[String]] = []     // for each of your moves: the moves that count as right
     var theme = ""
     var skip = false                // not a fair puzzle (several good answers, hopeless or already won)
+    var named: Int? = nil           // the version of Tactics that chose `theme`
     var length: Int { accept.count }
+
+    mutating func name(_ r: GameReport, ply: Int) {
+        theme = Tactics.theme(solution: moves, line: r.moves[ply].bestLine, from: r.position(before: ply), threat: r.moves[ply].threat)
+        named = Tactics.version
+    }
 }
 
 enum PuzzleMaker {
@@ -55,34 +61,7 @@ enum PuzzleMaker {
             pos = pos.played(rm)
             if pos.legalMoves().isEmpty { break }
         }
-        if line.accept.isEmpty { line.skip = true } else { line.theme = theme(line, from: start, threatened: m.threat != nil) }
+        if line.accept.isEmpty { line.skip = true } else { line.name(r, ply: ply) }
         return line
-    }
-
-    private static func theme(_ l: PuzzleLine, from start: Position, threatened: Bool) -> String {
-        var end = start
-        for u in l.moves { if let m = Move(uci: u) { end = end.played(m) } }
-        if end.isCheckmate { return "Checkmate" }
-        guard let first = Move(uci: l.moves[0]) else { return "Best move" }
-        if let target = start[first.to], target.kind != .pawn, !start.attacked(first.to, byWhite: !start.whiteToMove) { return "Free piece" }
-        var p = start
-        for (i, u) in l.moves.enumerated() {
-            guard let m = Move(uci: u) else { break }
-            p = p.played(m)
-            if i % 2 == 0, forks(m.to, in: p) { return "Fork" }
-        }
-        if threatened { return "Stop the threat" }
-        if start.played(first).inCheck { return "Forcing check" }
-        return start.isCapture(first) ? "Winning exchange" : "Quiet move"
-    }
-
-    /// The piece on `s` hits two or more targets worth more than it, or left undefended.
-    private static func forks(_ s: Square, in p: Position) -> Bool {
-        guard let me = p[s], me.kind != .king, !p.attacked(s, byWhite: !me.white) else { return false }
-        let hit = (0..<64).filter { t in
-            guard let x = p[t], x.white != me.white, x.kind != .pawn, p.attackers(of: t, byWhite: me.white).contains(s) else { return false }
-            return x.kind == .king || x.kind.value > me.kind.value || !p.attacked(t, byWhite: x.white)
-        }
-        return hit.count >= 2
     }
 }

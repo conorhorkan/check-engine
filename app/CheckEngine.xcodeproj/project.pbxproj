@@ -6,14 +6,30 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		CE0000000000000000000021 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CE0000000000000000000010 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CE0000000000000000000006;
+			remoteInfo = CheckEngine;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		CE0000000000000000000001 /* CheckEngine.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CheckEngine.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CE0000000000000000000020 /* CheckEngineTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CheckEngineTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		CE0000000000000000000002 /* CheckEngine */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = CheckEngine;
+			sourceTree = "<group>";
+		};
+		CE0000000000000000000022 /* CheckEngineTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CheckEngineTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -33,6 +49,7 @@
 			isa = PBXGroup;
 			children = (
 				CE0000000000000000000002 /* CheckEngine */,
+				CE0000000000000000000022 /* CheckEngineTests */,
 				CE0000000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +58,7 @@
 			isa = PBXGroup;
 			children = (
 				CE0000000000000000000001 /* CheckEngine.app */,
+				CE0000000000000000000020 /* CheckEngineTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -68,6 +86,25 @@
 			productReference = CE0000000000000000000001 /* CheckEngine.app */;
 			productType = "com.apple.product-type.application";
 		};
+		CE0000000000000000000023 /* CheckEngineTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CE0000000000000000000024 /* Build configuration list for PBXNativeTarget "CheckEngineTests" */;
+			buildPhases = (
+				CE0000000000000000000025 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				CE0000000000000000000026 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				CE0000000000000000000022 /* CheckEngineTests */,
+			);
+			name = CheckEngineTests;
+			productName = CheckEngineTests;
+			productReference = CE0000000000000000000020 /* CheckEngineTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -80,6 +117,10 @@
 				TargetAttributes = {
 					CE0000000000000000000006 = {
 						CreatedOnToolsVersion = 27.3;
+					};
+					CE0000000000000000000023 = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = CE0000000000000000000006;
 					};
 				};
 			};
@@ -98,6 +139,7 @@
 			projectRoot = "";
 			targets = (
 				CE0000000000000000000006 /* CheckEngine */,
+				CE0000000000000000000023 /* CheckEngineTests */,
 			);
 		};
 /* End PBXProject section */
@@ -120,7 +162,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CE0000000000000000000025 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CE0000000000000000000026 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CE0000000000000000000006 /* CheckEngine */;
+			targetProxy = CE0000000000000000000021 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		CE0000000000000000000012 /* Debug */ = {
@@ -177,7 +234,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = CheckEngine.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = B5VW83YG7B;
 				GCC_OPTIMIZATION_LEVEL = 3;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -190,6 +247,7 @@
 					NDEBUG,
 				);
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Check Engine";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
@@ -223,7 +281,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = CheckEngine.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = B5VW83YG7B;
 				GCC_OPTIMIZATION_LEVEL = 3;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -236,6 +294,7 @@
 					NDEBUG,
 				);
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Check Engine";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
@@ -262,6 +321,36 @@
 			};
 			name = Release;
 		};
+		CE0000000000000000000027 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = B5VW83YG7B;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.conorhorkan.checkengine.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CheckEngine.app/CheckEngine";
+			};
+			name = Debug;
+		};
+		CE0000000000000000000028 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = B5VW83YG7B;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.conorhorkan.checkengine.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CheckEngine.app/CheckEngine";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -279,6 +368,15 @@
 			buildConfigurations = (
 				CE0000000000000000000012 /* Debug */,
 				CE0000000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CE0000000000000000000024 /* Build configuration list for PBXNativeTarget "CheckEngineTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CE0000000000000000000027 /* Debug */,
+				CE0000000000000000000028 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

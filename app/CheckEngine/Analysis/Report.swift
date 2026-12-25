@@ -48,7 +48,7 @@ struct GameReport: Codable, Identifiable {
     let timeClass: String
     let ended: Date
     let startFEN: String
-    let moves: [MoveReview]
+    var moves: [MoveReview]
     let accuracy: Double
     let oppAccuracy: Double
     let opening: String?
@@ -60,6 +60,16 @@ struct GameReport: Codable, Identifiable {
 
     func count(_ c: Category) -> Int { moves.filter { $0.mine && $0.category == c }.count }
     var blunders: Int { count(.blunder) }
+    /// Before build 5 every named opening move was "Book", even one that threw the game away. Nil if there were none.
+    var withBookMistakesNamed: GameReport? {
+        var r = self
+        for (i, m) in moves.enumerated() where m.category == .book && m.uci != m.best {
+            let sign = ((Position(fen: startFEN)?.whiteToMove ?? true) == (i % 2 == 0)) ? 1 : -1
+            let drop = WinChance.of(sign * m.before) - WinChance.of(sign * m.after)
+            if drop >= Analyzer.bookLimit { r.moves[i].category = drop < 15 ? .mistake : .blunder }
+        }
+        return r.moves == moves ? nil : r
+    }
     func position(before ply: Int) -> Position {
         var p = Position(fen: startFEN) ?? .start
         for m in moves.prefix(ply) { if let mv = Move(uci: m.uci) { p = p.played(mv) } }
@@ -93,6 +103,7 @@ enum OpeningNames {
 
 enum Analyzer {
     static let depth = 12
+    static let bookLimit = 10.0   // a named opening move that costs this much is a mistake, not book
     static let draws: Set<String> = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]
 
     /// Reviews every move of a game with Stockfish. `progress` gets 0...1.
@@ -102,7 +113,7 @@ enum Analyzer {
         guard game.moves.count >= 2 else { return nil }
         let side = g.side(of: username)
         let mineWhite = side.white
-        Stockfish.shared.newGame()
+        await Stockfish.shared.newGame()
 
         // 1. Evaluate every position (White's view) with the two best lines.
         var evalW: [Int] = [], lines: [[Stockfish.Line]] = []
@@ -195,7 +206,7 @@ enum Analyzer {
         let second = lines.count > 1 ? lines[1] : nil
         let gap = second.map { WinChance.of(lines[0].score) - WinChance.of($0.score) } ?? 0
         var cat: Category
-        if inBook { cat = .book }
+        if inBook, drop < bookLimit { cat = .book }
         else if m.uci == best { cat = (second != nil && gap >= 20) ? .great : .best }
         else if drop < 2 { cat = .excellent }
         else if drop < 5 { cat = .good }

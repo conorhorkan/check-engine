@@ -31,6 +31,13 @@ async function deviceFor(db: Db, req: Request): Promise<Device | null> {
 const cleanToken = (t: unknown) => (typeof t === 'string' && /^[0-9a-fA-F]{32,200}$/.test(t) ? t.toLowerCase() : null);
 const cleanEnv = (e: unknown) => (e === 'sandbox' ? 'sandbox' : 'production');
 
+// One phone, one registration: a second one with the same push token would mean every alert twice.
+async function dropTwins(db: Db, id: string, token: unknown) {
+  if (typeof token !== 'string') return;
+  const { error } = await db.from('ce_devices').delete().eq('apns_token', token).neq('id', id);
+  if (error) console.warn('dropTwins', error.message);
+}
+
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'use POST' }, 405);
   let input: Record<string, unknown>;
@@ -53,6 +60,7 @@ Deno.serve(async (req) => {
         prefs: cleanPrefs(input.prefs),
       }).select('id').single();
       if (error) throw error;
+      await dropTwins(db, data.id, cleanToken(input.apnsToken));
       return json({ deviceId: data.id, secret, username: player.username });
     }
 
@@ -115,6 +123,7 @@ Deno.serve(async (req) => {
       if (input.prefs !== undefined) patch.prefs = cleanPrefs(input.prefs, cleanPrefs(dev.prefs));
       const { error } = await db.from('ce_devices').update(patch).eq('id', dev.id);
       if (error) throw error;
+      await dropTwins(db, dev.id, patch.apns_token);
       return json({ ok: true, username });
     }
 

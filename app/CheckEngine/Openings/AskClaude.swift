@@ -15,21 +15,23 @@ enum Claude {
     private static func add(_ dollars: Double) { UserDefaults.standard.set(spent + dollars, forKey: monthKey) }
 
     enum Failure: LocalizedError {
-        case noKey, overCap, badKey, refused, other(String)
+        case noKey, overCap, badKey, refused, offline, other(String)
         var errorDescription: String? {
             switch self {
             case .noKey: "Add your Anthropic API key in Settings to use Ask Claude."
             case .overCap: "You've reached this month's $\(Int(Claude.monthlyCap)) Ask Claude limit."
             case .badKey: "Anthropic didn't accept that key. Check it in Settings."
+            case .offline: "Couldn't reach Anthropic. Check your connection and try again."
             case .refused: "Claude declined to answer that one."
             case .other(let m): m
             }
         }
     }
 
-    static func ask(system: String, messages: [[String: String]]) async throws -> String {
-        guard let key else { throw Failure.noKey }
-        guard spent < monthlyCap else { throw Failure.overCap }
+    /// `trying`: a key that's being checked. That costs a fraction of a cent, so it's allowed past the limit.
+    static func ask(system: String, messages: [[String: String]], trying: String? = nil) async throws -> String {
+        guard let key = trying ?? key else { throw Failure.noKey }
+        guard trying != nil || spent < monthlyCap else { throw Failure.overCap }
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
         req.timeoutInterval = 90
@@ -43,7 +45,8 @@ enum Claude {
             "fallbacks": "default",
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (d, resp) = try await URLSession.shared.data(for: req)
+        let d: Data, resp: URLResponse
+        do { (d, resp) = try await URLSession.shared.data(for: req) } catch { throw Failure.offline }
         let json = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw Failure.badKey }
@@ -58,12 +61,14 @@ enum Claude {
         return text.isEmpty ? "(No answer.)" : text
     }
 
-    /// Checks a key with a one-word request.
-    static func test(_ k: String) async -> Bool {
-        let old = key
-        setKey(k)
-        do { _ = try await ask(system: "Reply with OK.", messages: [["role": "user", "content": "Hi"]]); return true }
-        catch { setKey(old); return false }
+    /// Checks a key with a one-word request and saves it if it works. Returns what went wrong, or nil.
+    static func test(_ k: String) async -> String? {
+        let k = k.trimmingCharacters(in: .whitespacesAndNewlines)
+        do { _ = try await ask(system: "Reply with OK.", messages: [["role": "user", "content": "Hi"]], trying: k) }
+        catch Failure.badKey { return "Anthropic didn't accept that key." }
+        catch Failure.refused {}   // it answered, so the key works
+        catch { return error.localizedDescription }
+        setKey(k); return nil
     }
 }
 
@@ -99,18 +104,18 @@ struct AskClaudeSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if thread.isEmpty {
-                        Text("Ask about the plans and ideas in this position.").font(.system(size: 15)).foregroundStyle(Theme.muted)
+                        Text("Ask about the plans and ideas in this position.").font(.app(size: 15)).foregroundStyle(Theme.muted)
                         ForEach(["What's the plan here for me?", "Why is the book move better than what I usually play?", "What should I watch out for next?"], id: \.self) { s in
                             Button(s) { send(s) }.buttonStyle(SecondaryStyle()).disabled(busy)
                         }
                     }
                     ForEach(Array(thread.enumerated()), id: \.offset) { _, t in
-                        Text(t.q).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                        Text(LocalizedStringKey(t.a)).font(.system(size: 15)).foregroundStyle(Theme.muted).textSelection(.enabled)
+                        Text(t.q).font(.app(size: 15, weight: .bold)).foregroundStyle(.white)
+                        Text(LocalizedStringKey(t.a)).font(.app(size: 15)).foregroundStyle(Theme.muted).textSelection(.enabled)
                     }
                     if busy { ProgressView().tint(Theme.green) }
-                    if let error { Text(error).font(.system(size: 14)).foregroundStyle(Theme.red) }
-                    Text("Uses your Anthropic key · $\(String(format: "%.2f", Claude.spent)) of $\(Int(Claude.monthlyCap)) this month").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                    if let error { Text(error).font(.app(size: 14)).foregroundStyle(Theme.red) }
+                    Text("Uses your Anthropic key · $\(String(format: "%.2f", Claude.spent)) of $\(Int(Claude.monthlyCap)) this month").font(.app(size: 11.5)).foregroundStyle(Theme.dim)
                 }
                 .padding(16)
             }
@@ -142,7 +147,10 @@ struct AskClaudeSheet: View {
             do {
                 let a = try await Claude.ask(system: "You are a friendly chess coach for a club player (around 1000-1500 rating). Explain opening plans and ideas in plain words, with concrete moves in SAN. Keep answers under 150 words unless asked for more. Use the provided book and engine data; don't invent statistics.", messages: msgs)
                 thread.append((q, a))
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                self.error = error.localizedDescription
+                if question.isEmpty { question = q }   // so you don't have to type it again
+            }
             busy = false
         }
     }

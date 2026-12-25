@@ -52,6 +52,7 @@ struct OpeningBook: Codable {
 
     let username: String
     let built: Date
+    var starter: Bool? = nil     // the general book that comes with the app
     var version: Int? = nil      // 3+: built with move lines, so it can be extended
     var extended: Bool? = nil    // lines followed past your games with master theory
     var extendedTo: Int? = nil   // the position budget it was extended with (more budget: extend again)
@@ -60,11 +61,20 @@ struct OpeningBook: Codable {
     var openings: [Opening]
     var mastersCovered: Int
 
+    /// Popular openings to move 15, the same for everyone.
+    static func starterBook(for username: String) -> OpeningBook? {
+        struct Pack: Decodable { let nodes: [String: Node]; let openings: [Opening] }
+        guard let url = Bundle.main.url(forResource: "starter-book", withExtension: "json"), let d = try? Data(contentsOf: url),
+              let p = try? JSONDecoder().decode(Pack.self, from: d) else { return nil }
+        return OpeningBook(username: username, built: .distantPast, starter: true, nodes: p.nodes, fixes: [], openings: p.openings, mastersCovered: 0)
+    }
+
     static func key(_ white: Bool, _ epd: String) -> String { (white ? "w " : "b ") + epd }
     func node(_ white: Bool, _ epd: String) -> Node? { nodes[Self.key(white, epd)] }
 
     /// The first of your moves in a game that differs from the book.
     func deviation(in r: GameReport) -> (ply: Int, played: String, book: String, epd: String)? {
+        guard starter != true else { return nil }
         var p = Position(fen: r.startFEN) ?? .start
         for (i, m) in r.moves.prefix(24).enumerated() {
             guard let n = node(r.playedWhite, p.epd), n.engine != true else { return nil }   // past theory: nothing to deviate from
@@ -95,9 +105,10 @@ enum OpeningBuilder {
         var openings: [String: OpeningBook.Opening] = [:]
 
         // 1. Walk every game's first moves.
-        for g in games {
+        for (gi, g) in games.enumerated() {
+            if gi % 100 == 0 { progress(0.3 * Double(gi) / Double(games.count)) }
             guard let pgn = g.pgn else { continue }
-            let pg = ParsedGame(pgn: pgn)
+            let pg = ParsedGame(pgn: pgn, limit: maxPly)
             guard pg.positions[0] == .start else { continue }
             let side = g.side(of: username)
             let pts = side.me.result == "win" ? 1.0 : Analyzer.draws.contains(side.me.result) ? 0.5 : 0
@@ -187,7 +198,7 @@ enum OpeningBuilder {
                                            var p = Position.start; for u in v.line.prefix(i) { p = p.played(Move(uci: u)!) }; return OpeningNames.name(p) }.first))
                 }
                 done += 1
-                progress(Double(done) / Double(max(1, myKeys.count)))
+                progress(0.3 + 0.7 * Double(done) / Double(max(1, myKeys.count)))
             }
             nodes[k] = .init(epd: epd, white: white, myTurn: v.myTurn, games: v.count,
                              cands: cands.values.sorted { ($0.book ? 1 : 0, $0.mine, $0.masters ?? 0) > ($1.book ? 1 : 0, $1.mine, $1.masters ?? 0) },
@@ -202,7 +213,7 @@ enum OpeningBuilder {
     /// Follow your book past your own games. First every opening's main line to move 15 (master theory, then
     /// Stockfish where master games run out), then the common side replies to move 12.
     /// Saves partial results as it goes: master data is slow to fetch.
-    static func extend(_ book: OpeningBook, progress: @escaping (Double) -> Void, partial: @escaping (OpeningBook) -> Void) async -> OpeningBook {
+    static func extend(_ book: OpeningBook, sides: Bool = true, progress: @escaping (Double) -> Void, partial: @escaping (OpeningBook) -> Void) async -> OpeningBook {
         var nodes = book.nodes
         func snapshot(_ n: [String: OpeningBook.Node]) -> OpeningBook { var b = book; b.nodes = n; return b }
 
@@ -231,6 +242,8 @@ enum OpeningBuilder {
             progress(0.4 + 0.3 / (1 + Double(waiting.count) / 40))
             partial(snapshot(nodes))
         }
+
+        if !sides { return snapshot(nodes) }
 
         // 3. Go past your games: follow the book move and the main replies masters play, until move 12
         //    or until masters rarely reach the position.
@@ -377,10 +390,10 @@ enum OpeningBuilder {
     }
 
     /// Adds the book move to one of your own positions, by the same rules as `build`.
-    private static func scored(_ n: OpeningBook.Node) async -> OpeningBook.Node? {
+    static func scored(_ n: OpeningBook.Node, urgent: Bool = false) async -> OpeningBook.Node? {
         guard let pos = Position(fen: n.epd + " 0 1") else { return nil }
         var cands = Dictionary(n.cands.map { ($0.uci, $0) }, uniquingKeysWith: { a, _ in a })
-        for l in await Stockfish.shared.search(fen: pos.fen, depth: 14, multiPV: 4).lines {
+        for l in await Stockfish.shared.search(fen: pos.fen, depth: 14, multiPV: 4, urgent: urgent).lines {
             guard let mv = Move(uci: l.move), pos.isLegal(mv) else { continue }
             var c = cands[l.move] ?? .init(uci: l.move, san: pos.san(mv), mine: 0)
             c.eval = l.score; cands[l.move] = c

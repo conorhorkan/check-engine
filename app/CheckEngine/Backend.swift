@@ -27,11 +27,11 @@ enum Backend {
 
     static var secret: String? { Keychain.get("deviceSecret") }
 
-    static func call(_ action: String, _ body: [String: Any] = [:], auth: Bool = true) async throws -> [String: Any] {
+    static func call(_ action: String, _ body: [String: Any] = [:], auth: Bool = true, as other: String? = nil) async throws -> [String: Any] {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if auth, let s = secret { req.setValue("Bearer \(s)", forHTTPHeaderField: "Authorization") }
+        if auth, let s = other ?? secret { req.setValue("Bearer \(s)", forHTTPHeaderField: "Authorization") }
         var b = body; b["action"] = action
         req.httpBody = try JSONSerialization.data(withJSONObject: b)
         req.timeoutInterval = 30
@@ -54,21 +54,32 @@ enum Backend {
             body["apnsEnv"] = "production"
             #endif
         }
-        do {
-            if secret == nil {
-                let r = try await call("register", body, auth: false)
-                if let s = r["secret"] as? String { Keychain.set("deviceSecret", s) }
-            } else {
-                _ = try await call("update", body)
-            }
-        } catch let e as NSError where e.code == 401 {
-            Keychain.set("deviceSecret", nil)   // the backend forgot us: register again next time
-        } catch {}
+        if secret != nil {
+            do { _ = try await call("update", body); return }
+            catch let e as NSError where e.domain == "Backend" && e.code == 401 { Keychain.set("deviceSecret", nil) }   // the backend forgot us: register again
+            catch { return }
+        }
+        if let s = (try? await call("register", body, auth: false))?["secret"] as? String { Keychain.set("deviceSecret", s) }
     }
 
-    static func deleteEverything() async {
-        _ = try? await call("delete")
-        Keychain.set("deviceSecret", nil)
+    /// Registrations to delete that the server hasn't confirmed yet.
+    private static var deleting: [String] {
+        get { (Keychain.get("deleting") ?? "").split(separator: "\n").map(String.init) }
+        set { Keychain.set("deleting", newValue.isEmpty ? nil : newValue.joined(separator: "\n")) }
+    }
+    /// False if the server couldn't be reached. The key is kept until it can, and `finishDeleting` tries again.
+    static func deleteEverything() async -> Bool {
+        if let s = secret { deleting.append(s); Keychain.set("deviceSecret", nil) }
+        return await finishDeleting()
+    }
+    @discardableResult static func finishDeleting() async -> Bool {
+        for s in deleting {
+            do { _ = try await call("delete", as: s) }
+            catch let e as NSError where e.domain == "Backend" && e.code == 401 {}   // already gone
+            catch { continue }
+            deleting.removeAll { $0 == s }
+        }
+        return deleting.isEmpty
     }
 
     struct MasterMove { let uci: String; let san: String; let games: Int; let whiteWin: Int; let draws: Int }

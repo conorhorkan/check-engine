@@ -30,10 +30,25 @@ struct FlapCell: View {
             if Task.isCancelled { return }
             withAnimation(.linear(duration: 0.03)) { tilt = -60 }
             try? await Task.sleep(for: .milliseconds(30))
+            if Task.isCancelled { tilt = 0; return }   // a newer value has taken over: don't write over it
             shown = k == turns ? target : (target.isNumber ? Character(String(Int.random(in: 0...9))) : target)
             withAnimation(.linear(duration: 0.03)) { tilt = 0 }
             try? await Task.sleep(for: .milliseconds(38))
         }
+    }
+}
+
+/// Flaps for any short text, e.g. 47% or 3/10.
+struct Flaps: View {
+    let text: String
+    var size: CGFloat = 28
+    var body: some View {
+        let chars = Array(text)
+        HStack(spacing: size * 0.13) {
+            ForEach(chars.indices, id: \.self) { i in FlapCell(target: chars[i], delay: Double(i) * 0.08, size: size) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore).accessibilityLabel(text)
     }
 }
 
@@ -47,7 +62,7 @@ struct FlapRow: View {
     var body: some View {
         let chars = Array(String(repeating: " ", count: max(0, 4 - value.count)) + value)
         HStack {
-            Text(label).font(.system(size: 12, weight: .heavy)).tracking(1)
+            Text(label).font(.app(size: 12, weight: .heavy)).tracking(1)
                 .foregroundStyle(highlight ? Theme.winInk : Theme.muted)
             Spacer()
             HStack(spacing: 4) {
@@ -76,7 +91,7 @@ struct FlapStat: View {
             HStack(spacing: 3) {
                 ForEach(chars.indices, id: \.self) { i in FlapCell(target: chars[i], delay: delay + Double(i) * 0.08, size: size) }
             }
-            Text(label).font(.system(size: 10, weight: .heavy)).tracking(1).foregroundStyle(Theme.muted)
+            Text(label).font(.app(size: 10, weight: .heavy)).tracking(1).foregroundStyle(Theme.muted).lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)

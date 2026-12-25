@@ -44,13 +44,13 @@ struct ReviewView: View {
             if let m = last {
                 CategoryBadge(category: m.category)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(r.moveNumber(ply - 1)) \(m.san) · \(m.category.label)").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                    Text("\(r.moveNumber(ply - 1)) \(m.san) · \(m.category.label)").font(.app(size: 15, weight: .bold)).foregroundStyle(.white)
                     Text(m.uci == m.best || m.category == .book ? (m.mine ? "Engine agrees." : "Their move.")
                          : "Best was \(m.bestSan). Eval \(evalText(r.playedWhite ? m.after : -m.after)) for you.")
-                        .font(.system(size: 13)).foregroundStyle(Theme.muted)
+                        .font(.app(size: 13)).foregroundStyle(Theme.muted)
                 }
             } else {
-                Text("Start position. Tap › to step through, or tap any move.").font(.system(size: 14)).foregroundStyle(Theme.muted)
+                Text("Start position. Tap › to step through, or tap any move.").font(.app(size: 14)).foregroundStyle(Theme.muted)
             }
             Spacer()
         }
@@ -64,7 +64,7 @@ struct ReviewView: View {
                     let whiteFirst = Position(fen: r.startFEN)?.whiteToMove ?? true
                     let offset = whiteFirst ? 0 : 1
                     ForEach(0..<((r.moves.count + offset + 1) / 2), id: \.self) { row in
-                        Text("\(row + 1).").font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.dim)
+                        Text("\(row + 1).").font(.app(size: 13).monospacedDigit()).foregroundStyle(Theme.dim)
                         cell(r, row * 2 - offset)
                         cell(r, row * 2 + 1 - offset)
                     }
@@ -81,7 +81,7 @@ struct ReviewView: View {
             let m = r.moves[i]
             Button { ply = i + 1 } label: {
                 HStack(spacing: 4) {
-                    Text(m.san + m.category.mark).font(.system(size: 14, weight: m.mine ? .semibold : .regular))
+                    Text(m.san + m.category.mark).font(.app(size: 14, weight: m.mine ? .semibold : .regular))
                         .foregroundStyle(m.mine && !m.category.mark.isEmpty ? m.category.color : (m.mine ? .white : Theme.muted))
                     Spacer(minLength: 0)
                 }

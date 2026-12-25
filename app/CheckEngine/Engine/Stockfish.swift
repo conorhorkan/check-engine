@@ -5,9 +5,13 @@ actor AsyncLock {
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     /// `urgent` goes to the front: someone is waiting at the board while background work queues.
-    func lock(urgent: Bool = false) async {
+    /// `waiting` is called once it's in line, if it has to wait.
+    func lock(urgent: Bool = false, waiting: @Sendable () -> Void = {}) async {
         if !busy { busy = true; return }
-        await withCheckedContinuation { if urgent { waiters.insert($0, at: 0) } else { waiters.append($0) } }
+        await withCheckedContinuation {
+            if urgent { waiters.insert($0, at: 0) } else { waiters.append($0) }
+            waiting()
+        }
     }
     func unlock() {
         if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
@@ -36,6 +40,8 @@ final class Stockfish: @unchecked Sendable {
     private var started = false
     private let lock = AsyncLock()
     private var options: [String: String] = [:]
+    private var inBackground = false, cutShort = false   // about the search that's running; all three used on `queue`
+    private var boardWaiting = 0
     private(set) var name = "Stockfish"
 
     private init() {}
@@ -67,11 +73,30 @@ final class Stockfish: @unchecked Sendable {
     /// Search a position. `elo` limits strength (for playing against it); nil = full strength.
     func search(fen: String, depth: Int? = nil, movetime: Int? = nil, multiPV: Int = 1, elo: Int? = nil, urgent: Bool = false) async -> Result {
         start()
-        await lock.lock(urgent: urgent)
-        defer { Task { await lock.unlock() } }
+        while true {
+            await lock.lock(urgent: urgent) { if urgent { self.makeWay() } }
+            if urgent { arrived() }
+            let (r, cut) = await run(fen: fen, depth: depth, movetime: movetime, multiPV: multiPV, elo: elo, urgent: urgent)
+            await lock.unlock()
+            if elo == nil, movetime == nil, let depth, r.depth < depth, r.seconds > 10 { continue }   // iOS paused the app mid-search, so its time ran out
+            if !cut { return r }   // otherwise it was stopped for a move at the board: start over (what it learned is still in memory)
+        }
+    }
+
+    /// Stops a background search so someone at the board doesn't wait for it.
+    private func makeWay() {
+        queue.async {
+            self.boardWaiting += 1
+            if self.inBackground, !self.cutShort { self.cutShort = true; StockfishEngine.shared.send("stop") }
+        }
+    }
+    private func arrived() { queue.async { self.boardWaiting = 0 } }
+
+    private func run(fen: String, depth: Int?, movetime: Int?, multiPV: Int, elo: Int?, urgent: Bool) async -> (Result, cut: Bool) {
         let began = Date()
         return await withCheckedContinuation { done in
             queue.async {
+                self.inBackground = !urgent; self.cutShort = false
                 self.set("MultiPV", String(multiPV))
                 var depthLimit = depth
                 if let elo {
@@ -105,12 +130,15 @@ final class Stockfish: @unchecked Sendable {
                         // A strength-limited engine may pick a move other than its top line.
                         sorted.insert(Line(move: bm, cp: first.cp, mate: first.mate, pv: [bm]), at: 0)
                     }
-                    done.resume(returning: Result(lines: sorted, depth: reached, seconds: Date().timeIntervalSince(began)))
+                    let cut = self.cutShort
+                    self.inBackground = false; self.cutShort = false
+                    done.resume(returning: (Result(lines: sorted, depth: reached, seconds: Date().timeIntervalSince(began)), cut))
                     return true
                 }
                 StockfishEngine.shared.send("position fen \(fen)")
                 if let movetime { StockfishEngine.shared.send("go movetime \(movetime)\(depthLimit.map { " depth \($0)" } ?? "")") }
                 else { StockfishEngine.shared.send("go depth \(depthLimit ?? 12) movetime 6000") }   // a rare position can take minutes to reach its depth
+                if self.inBackground, self.boardWaiting > 0 { self.cutShort = true; StockfishEngine.shared.send("stop") }   // someone got in line just before it began
             }
         }
     }
@@ -120,5 +148,12 @@ final class Stockfish: @unchecked Sendable {
         await search(fen: fen ?? Position.startFEN, depth: depth)
     }
 
-    func newGame() { start(); StockfishEngine.shared.send("ucinewgame") }
+    /// Forgets earlier positions. Waits its turn: sent during a search, it would block until that search ends.
+    func newGame(urgent: Bool = false) async {
+        start()
+        await lock.lock(urgent: urgent) { if urgent { self.makeWay() } }
+        if urgent { arrived() }
+        StockfishEngine.shared.send("ucinewgame")
+        await lock.unlock()
+    }
 }

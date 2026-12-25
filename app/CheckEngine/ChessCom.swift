@@ -35,7 +35,8 @@ enum ChessCom {
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 20
         let data: Data, resp: URLResponse
-        do { (data, resp) = try await URLSession.shared.data(for: req) } catch { throw Failure.offline }
+        do { (data, resp) = try await URLSession.shared.data(for: req) } 
+        catch { if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }; throw Failure.offline }
         switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200: return data
         case 404, 410: throw Failure.notFound
@@ -64,6 +65,14 @@ enum ChessCom {
     static func archives(_ username: String) async throws -> [String] {
         struct Archives: Decodable { let archives: [String] }
         return try JSONDecoder().decode(Archives.self, from: try await get("player/\(username.lowercased())/games/archives")).archives
+    }
+
+    /// Whether the month of an archive URL (…/2026/11) was over by `date`, with a day to spare for time zones.
+    static func monthIsOver(_ url: String, at date: Date) -> Bool {
+        let p = url.split(separator: "/").suffix(2).compactMap { Int($0) }
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+        guard p.count == 2, let end = cal.date(from: DateComponents(year: p[0], month: p[1] + 1, day: 2)) else { return false }
+        return date >= end
     }
 
     /// One month's games (all rules; the caller filters).

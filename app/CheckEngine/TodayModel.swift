@@ -5,7 +5,7 @@ import Foundation
 final class TodayModel: ObservableObject {
     enum Phase: Equatable { case loading, ready, failed(String) }
 
-    struct Day: Identifiable { let id: Int; let label: String; let net: Int? }
+    struct Day: Identifiable { let id: Int; let label: String; let net: Int?; let date: Date }
 
     struct Row: Identifiable {
         enum Result { case win, loss, draw }
@@ -14,6 +14,7 @@ final class TodayModel: ObservableObject {
         let title: String
         let meta: String
         let diff: Int?
+        let ended: Date
     }
 
     @Published var phase: Phase = .loading
@@ -23,70 +24,74 @@ final class TodayModel: ObservableObject {
     @Published var rating: Int?
     @Published var days: [Day] = []
     @Published var recent: [Row] = []
-    @Published var session = "Today: 15 minutes of puzzles from your games"
 
-    private static let draws: Set<String> = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]
+    nonisolated private static let draws: Set<String> = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]
 
     func load(username: String, speed: String, now: Date = Date()) async {
         let store = AppStore.shared
-        if !store.games.isEmpty { apply(store.games, username: username, speed: speed, now: now); phase = .ready }
+        show(store.games, username: username, speed: speed, now: now)
         await store.refresh()
         if store.games.isEmpty {
             phase = .failed(store.loadError ?? "No games yet. Play one on Chess.com, then pull down.")
-        } else {
-            apply(store.games, username: username, speed: speed, now: now)
-            phase = .ready
-        }
+        } else { show(store.games, username: username, speed: speed) }
     }
 
-    private func result(_ s: ChessCom.Side) -> Row.Result {
-        s.result == "win" ? .win : Self.draws.contains(s.result) ? .draw : .loss
+    /// Puts these games on the scoreboard. Called whenever they change, and when you come back to the app.
+    func show(_ games: [ChessCom.Game], username: String, speed: String, now: Date = Date()) {
+        guard !games.isEmpty, !username.isEmpty else { return }
+        apply(games, username: username, speed: speed, now: now); phase = .ready
+    }
+
+    nonisolated static func result(_ s: ChessCom.Side) -> Row.Result {
+        s.result == "win" ? .win : draws.contains(s.result) ? .draw : .loss
     }
 
     func apply(_ games: [ChessCom.Game], username: String, speed: String, now: Date) {
-        // Rating change per rated game, per speed.
-        var last: [String: Int] = [:], diff: [String: Int] = [:]
-        for g in games where g.rated ?? false {
-            let me = g.side(of: username).me
-            if let prev = last[g.time_class] { diff[g.url] = me.rating - prev }
-            last[g.time_class] = me.rating
-        }
+        let diff = Self.changes(games, username)
 
         let cal = Calendar.current
         let start = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: now))!
         let speedGames = games.filter { $0.time_class == speed }
         let week = speedGames.filter { $0.ended >= start }
-        won = week.filter { result($0.side(of: username).me) == .win }.count
-        lost = week.filter { result($0.side(of: username).me) == .loss }.count
-        drawn = week.filter { result($0.side(of: username).me) == .draw }.count
-        rating = last[speed]
+        won = week.filter { Self.result($0.side(of: username).me) == .win }.count
+        lost = week.filter { Self.result($0.side(of: username).me) == .loss }.count
+        drawn = week.filter { Self.result($0.side(of: username).me) == .draw }.count
+        rating = speedGames.last { $0.rated ?? false }?.side(of: username).me.rating
 
         let dayName = DateFormatter(); dayName.dateFormat = "EEE"
         days = (0..<7).map { i in
             let d0 = cal.date(byAdding: .day, value: i, to: start)!, d1 = cal.date(byAdding: .day, value: 1, to: d0)!
             let those = week.filter { $0.ended >= d0 && $0.ended < d1 }
             let net = those.isEmpty ? nil : those.reduce(0) { $0 + (diff[$1.url] ?? 0) }
-            return Day(id: i, label: String(dayName.string(from: d0).prefix(2)).uppercased(), net: net)
+            return Day(id: i, label: String(dayName.string(from: d0).prefix(2)).uppercased(), net: net, date: d0)
         }
 
+        recent = Array(Self.rows(games.suffix(8), username: username, diff: diff))
+    }
+
+    /// Rating change per rated game, each speed on its own.
+    static func changes(_ games: [ChessCom.Game], _ username: String) -> [String: Int] {
+        var last: [String: Int] = [:], diff: [String: Int] = [:]
+        for g in games where g.rated ?? false {
+            let me = g.side(of: username).me
+            if let prev = last[g.time_class] { diff[g.url] = me.rating - prev }
+            last[g.time_class] = me.rating
+        }
+        return diff
+    }
+
+    /// Games as list rows, newest first. `games` is every game, so the rating changes come out right.
+    static func rows(_ games: [ChessCom.Game], username: String, keep: (ChessCom.Game) -> Bool) -> [Row] {
+        rows(games.filter(keep), username: username, diff: changes(games, username))
+    }
+    private static func rows(_ games: some BidirectionalCollection<ChessCom.Game>, username: String, diff: [String: Int]) -> [Row] {
         let when = DateFormatter(); when.dateFormat = "MMM d, h:mm a"
-        recent = games.suffix(8).reversed().map { g in
+        return games.reversed().map { g in
             let s = g.side(of: username), r = result(s.me)
             let verb = r == .win ? "Beat" : r == .draw ? "Drew with" : "Lost to"
-            return Row(id: g.url, result: r, title: "\(verb) \(Self.article(s.them.rating)) \(s.them.rating)",
+            return Row(id: g.url, result: r, title: "\(verb) \(article(s.them.rating)) \(s.them.rating)",
                        meta: "\(when.string(from: g.ended)) · \(g.time_class.capitalized)\((g.rated ?? false) ? "" : " · unrated")",
-                       diff: diff[g.url])
-        }
-
-        if let g = speedGames.last, g.ended >= cal.startOfDay(for: now) || g.ended >= start {
-            let s = g.side(of: username)
-            switch result(s.me) {
-            case .loss where s.them.rating > s.me.rating: session = "Today: your loss to a stronger player, then puzzles"
-            case .loss: session = "Today: your last loss, then puzzles"
-            default: session = "Today: 15 minutes of puzzles from your games"
-            }
-        } else {
-            session = "No \(speed) games this week. Warm up with 15 minutes of puzzles"
+                       diff: diff[g.url], ended: g.ended)
         }
     }
 

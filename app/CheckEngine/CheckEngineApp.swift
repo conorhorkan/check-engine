@@ -7,16 +7,24 @@ struct CheckEngineApp: App {
     @AppStorage("onboarded") private var onboarded = false
     @StateObject private var store = AppStore.shared
     @StateObject private var router = Router.shared
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if username.isEmpty || !onboarded { OnboardingView() } else { MainView() }
+                if NSClassFromString("XCTestCase") != nil { Text("Running tests") }   // keep the engine and network free
+                else if username.isEmpty || !onboarded { OnboardingView() } else { MainView() }
             }
             .environmentObject(store)
             .environmentObject(router)
             .preferredColorScheme(.dark)
+            .dynamicTypeSize(...AppFont.largest)
             .tint(Theme.green)
+            .onChange(of: phase, initial: true) { _, p in
+                guard NSClassFromString("XCTestCase") == nil else { return }
+                if p == .active { store.arrived(); Task { await Backend.finishDeleting() } }   // a "Delete my data" made offline
+                if p == .background { store.left() }
+            }
         }
     }
 }
@@ -26,7 +34,13 @@ enum Route: Hashable {
     case review(String, Int)
     case playOut(fen: String, elo: Int, white: Bool, title: String)
     case threats
+    case finish
+    case closer
+    case critical
+    case loop
     case coach
+    case train
+    case games(day: Date?, speed: String)
 }
 
 /// Where taps on notifications land.
@@ -37,17 +51,27 @@ final class Router: ObservableObject {
     @Published var todayPath: [Route] = []
     @Published var puzzlesPath: [Route] = []
     @Published var startSession = false
+    @Published var startReview = false       // openings review, as part of a session
+    @Published var puzzleTheme: String?      // show only this kind of puzzle
+
+    /// The game a "/report" route is about.
+    nonisolated static func game(in route: String) -> String? {
+        guard let u = URLComponents(string: "ce://x" + route), u.path == "/report" else { return nil }
+        return u.queryItems?.first { $0.name == "game" }?.value
+    }
 
     func open(_ route: String) {
         guard let u = URLComponents(string: "ce://x" + route) else { return }
         switch u.path {
         case "/report":
             tab = .today
-            if let g = u.queryItems?.first(where: { $0.name == "game" })?.value {
-                todayPath = AppStore.shared.reports[g] != nil ? [.report(g)] : []
+            if let g = Self.game(in: route) {
+                todayPath = [.report(g)]
+                AppStore.shared.reviewFirst(g)
             }
         case "/stats": tab = .stats
-        case "/puzzles", "/session": tab = .puzzles; startSession = u.path == "/session"
+        case "/session": SessionFlow.shared.start(AppStore.shared); if !SessionFlow.shared.active { tab = .puzzles }
+        case "/puzzles": tab = .puzzles
         case "/openings": tab = .openings
         default: tab = .today; todayPath = []
         }
@@ -60,12 +84,13 @@ struct MainView: View {
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var phase
+    @State private var openingsSeen = false     // from the first visit on it stays, so a review survives a look at another tab
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
                 NavigationStack(path: $router.todayPath) {
-                    TodayView(startSession: { router.startSession = true; router.tab = .puzzles })
+                    TodayView()
                         .toolbar(.hidden, for: .navigationBar)
                         .navigationDestination(for: Route.self, destination: destination)
                 }
@@ -76,14 +101,19 @@ struct MainView: View {
                         .navigationDestination(for: Route.self, destination: destination)
                 }
                 .opacity(router.tab == .puzzles ? 1 : 0).allowsHitTesting(router.tab == .puzzles)
-                if router.tab == .openings { NavigationStack { OpeningsView().toolbar(.hidden, for: .navigationBar) } }
+                if router.tab == .openings || openingsSeen {
+                    NavigationStack { OpeningsView().toolbar(.hidden, for: .navigationBar) }
+                        .opacity(router.tab == .openings ? 1 : 0).allowsHitTesting(router.tab == .openings)
+                }
                 if router.tab == .stats { NavigationStack { StatsView().toolbar(.hidden, for: .navigationBar) } }
             }
             .frame(maxHeight: .infinity)
+            SessionBar()
             tabBar
         }
         .background(Theme.bg)
         .onChange(of: phase) { _, p in if p == .active { Task { await store.refresh() } } }
+        .onChange(of: router.tab, initial: true) { _, t in if t == .openings { openingsSeen = true } }
         .task { Notifications.syncWithBackend() }
     }
 
@@ -93,7 +123,13 @@ struct MainView: View {
         case .review(let id, let ply): ReviewView(id: id, startPly: ply)
         case .playOut(let fen, let elo, let white, let title): PlayOutView(fen: fen, elo: elo, playWhite: white, title: title)
         case .threats: ThreatSpotterView()
+        case .finish: FinishView()
+        case .closer: CloserView()
+        case .critical: CriticalView()
+        case .loop: LoopView()
         case .coach: CoachView()
+        case .train: TrainView()
+        case .games(let day, let speed): GamesView(day: day, speed: speed)
         }
     }
 
@@ -106,7 +142,7 @@ struct MainView: View {
                 } label: {
                     VStack(spacing: 8) {
                         Capsule().fill(router.tab == t ? Theme.green : .clear).frame(width: 26, height: 3)
-                        Text(t.rawValue).font(.system(size: 14, weight: .semibold))
+                        Text(t.rawValue).font(.app(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundStyle(router.tab == t ? .white : Theme.muted)
                     }
                     .frame(maxWidth: .infinity).padding(.bottom, 6)
@@ -129,12 +165,12 @@ struct ScreenHeader: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 10) {
             Button { dismiss() } label: {
-                Image(systemName: "chevron.left").font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.muted)
+                Image(systemName: "chevron.left").font(.app(size: 16, weight: .bold)).foregroundStyle(Theme.muted)
                     .frame(width: 38, height: 38).background(Theme.card, in: Circle())
             }
             .accessibilityLabel("Back")
             VStack(alignment: .leading, spacing: 4) {
-                SectionLabel(text: label)
+                SectionLabel(text: label).lineLimit(1).minimumScaleFactor(0.7)
                 Text(title).font(Theme.title(24)).lineLimit(1).minimumScaleFactor(0.7)
             }
             Spacer()
@@ -150,7 +186,7 @@ struct PrimaryButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Text(title).font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+            Text(title).font(.app(size: 16, weight: .bold)).foregroundStyle(.white)
                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                 .background(color, in: RoundedRectangle(cornerRadius: 12))
         }
